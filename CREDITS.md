@@ -27,6 +27,17 @@ from the credits of the eight-card builds (checked there on 2026-11-03 and 2026-
 
 ## Model and weights
 
+Since 2026-12-17 the build serves DeepSeek-V4.1-Flash-1214:
+
+- **DeepSeek** ([deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
+  @ `8108c1f4`, MIT): the 1214 model and its reference encoder `encoding/encoding.py`, vendored byte for byte in kit 23
+  as `third_party/deepseek_v41/encoding_1214.py`.
+- **LibertAIDAI** ([LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
+  @ `cfb4d6fa`): the 1214 NVFP4 pack every weight of the 1214 build is converted from.
+- **ggml**: its quantizer made the 1214 build's dense GGUF (Q5_K).
+
+The 1017 build (until 2026-12-16):
+
 - **DeepSeek** ([deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017),
   MIT): the model, its official MXFP4 routed experts, the DSpark speculative drafter, the config and tokenizer, and
   the Engram design.
@@ -66,7 +77,10 @@ from the credits of the eight-card builds (checked there on 2026-11-03 and 2026-
   The licence of the carried TurboMind sources is that of lmdeploy; the folder in the engine tree carries no
   licence file, so check lmdeploy's own repository before reusing them.
 - **vLLM** ([vllm-project/vllm](https://github.com/vllm-project/vllm), Apache-2.0): the serving engine underneath,
-  and its torch-profiler hooks used by the time budget (arm T).
+  and its torch-profiler hooks used by the time budget (arm T). Kit 23's detokenizer tail is vLLM
+  [#67153](https://github.com/vllm-project/vllm/pull/67153) with the docstring of
+  [#68780](https://github.com/vllm-project/vllm/pull/68780), as carried to 1Cat-vLLM in
+  [#1824](https://github.com/1CatAI/1Cat-vLLM/pull/1824).
 - **NVIDIA** NCCL and the CUDA toolkit: the four-card sums and the hand-off probes.
 
 ## Our earlier builds

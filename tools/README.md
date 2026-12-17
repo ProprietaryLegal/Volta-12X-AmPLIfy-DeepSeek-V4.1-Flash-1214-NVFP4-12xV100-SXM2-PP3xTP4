@@ -7,6 +7,7 @@ tree, `MODELS_ROOT` for the model files).
 
 | Tool | Use |
 |---|---|
+| `speed_tables.py BENCH.jsonl [--conditions TEXT] [--html FILE]` | The front page's speed tables, `docs/speed-1214.md` and the speed chart from one bench file; the conditions are one line at its top |
 | `closeness.py` | Token-level closeness of two captures, with the strict equality judge (equal length, equal ids, the same key set; anything else INCONCLUSIVE): verdict, keeps, nearer, scaled |
 | `oom_lines.py LOG` | The number of real out-of-memory errors in a server log (never the card limit's own announcement line) |
 | `slots_cells.py` | N requests together: speed cells, the starvation judge, alone against together |

@@ -69,7 +69,7 @@ follow in later releases where they can be made public.
 - The closed levers' kits and tools: the drafter's prompt tail (closed in aw5), the 4-bit drafter query pack and its
   converter (`tools/convert_v41dq4.py`, `tools/v41dq4_format.py`; closed on the bench card), the group-wave expert
   prefill port, the tensor-core prompt index scorer, the batched prompt top-k, the speculative tree's counter, and the
-  first mHC kernels that failed the keep line. Their figures are in [README.md](README.md) and `docs/measurements.md`.
+  first mHC kernels that failed the keep line. Their figures are in [docs/legacy-1017.md](docs/legacy-1017.md) and `docs/measurements.md`.
 - `engine-patches/`: the first kit's change as patches; superseded by the kits under `kit/`.
 - The copied Volta and kernel research: published separately in the research hub,
   [volta-v100-research](https://github.com/ProprietaryLegal/volta-v100-research).

@@ -4,7 +4,7 @@ Bug reports, measurements on other V100 hosts, corrections to our numbers or cre
 
 ## Reporting a bug
 
-Open an issue on [Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1017-NVFP4-12xV100-SXM2-PP3xTP4](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1017-NVFP4-12xV100-SXM2-PP3xTP4/issues). Include the kit
+Open an issue on [Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4/issues). Include the kit
 (`patches/CURRENT` or the `MANIFEST` you applied), the per-stage reserves in your profile, the loader lines that report the
 hot and cold expert counts and the card-memory lines after warm-up, the engine log lines around the failure, and your GPU, clock and power settings.
 Please remove addresses, host names and anything from your prompts that you would not post publicly.

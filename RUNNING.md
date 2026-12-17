@@ -1,5 +1,105 @@
 # Running it
 
+**Since 2026-12-17 the build serves DeepSeek-V4.1-Flash-1214 on kit `PP3KIT23-over-cut`; section 0 gives what changed.
+Sections 1 to 7 are the 1017 build's steps (kit 11, twenty lines, four slots) and still hold for the parts section 0 does
+not replace.**
+
+## 0. The 1214 serving set
+
+- **Model files**, converted from [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
+  @ `cfb4d6fa`: the routed experts as packed-576 records, the dense weights as a GGUF (Q5_K, made with ggml's own
+  quantizer), the Engram table as MXFP4 rows of 144 bytes, the DSpark drafter (FP8) and the config and tokenizer as
+  shipped. The tokenizer and the text geometry equal 1017's; every weight is new. The conversion tools are not published.
+- **Kit**: `kit/PP3KIT23-over-cut`, installed with its `apply_files.sh` into the engine's source tree and venv after the
+  compiled libraries are built from its `lib/` (see its README). The store's modules are withheld, so the published
+  files alone do not boot with `VLLM_V41_STORE=1`.
+- **Profile**: as section 3, with `max-num-seqs: 8` (eight slots), `max-model-len: 524288`, `max-num-batched-tokens:
+  4096`, CUDA graphs for 1 to 6 rows, DSpark with 5 speculative tokens, thinking on by default (a request can pass
+  `chat_template_kwargs {"thinking": false}`).
+- **Cards**: the stage order is fixed, and on our host `NCCL_P2P_LEVEL=PXB` is required (direct copies between the two
+  PCIe root ports lost words silently). 190 W a card, no clock ceiling, for the published figures.
+- **Switches that serve** (the serving environment besides the store's folder):
+
+```sh
+TM_GEMM_TUNE=max_splits=1
+VLLM_V41_ATTN_BANKS=1
+VLLM_V41_ATTN_HOT_DECODE=1
+VLLM_V41_ATTN_HOT_TAIL=1
+VLLM_V41_ATTN_LAST60=1
+VLLM_V41_ATTN_PACKED_PREFILL=1
+VLLM_V41_ATTN_POST_DECODE=1
+VLLM_V41_ATTN_POST_PREFILL=1
+VLLM_V41_ATTN_PREFILL_IDS=1
+VLLM_V41_ATTN_PREP_DECODE=1
+VLLM_V41_ATTN_PV_DECODE=1
+VLLM_V41_ATTN_QK6=1
+VLLM_V41_ATTN_WARP_PASS=1
+VLLM_V41_C2_ROWS=1
+VLLM_V41_DETOK_TAIL=1
+VLLM_V41_DRAFT_GEMV2=1
+VLLM_V41_EMPTY_CACHE_TOKENS=8192
+VLLM_V41_ENCODING_1214=1
+VLLM_V41_EXPERT6_W13=1
+VLLM_V41_EXPERT6_W2=1
+VLLM_V41_EXPERT_DECODE=1
+VLLM_V41_EXPERT_INTER_FULL=1
+VLLM_V41_EXPERT_PACKED576=1
+VLLM_V41_EXPERT_PANELS=1
+VLLM_V41_EXPERT_PREFILL=1
+VLLM_V41_EXPERT_REDUCE_PREFILL=1
+VLLM_V41_EXPERT_W13_K64=1
+VLLM_V41_GATE6=1
+VLLM_V41_GATE_ROWS=1
+VLLM_V41_GROUP6=1
+VLLM_V41_GROUP_PREFILL=1
+VLLM_V41_HC6_FINISH=1
+VLLM_V41_HC6_PARTS=1
+VLLM_V41_HC_PREFILL_MIX=1
+VLLM_V41_HC_PREFILL_PROJECT=1
+VLLM_V41_HC_ROWS=1
+VLLM_V41_INDEX_PREFILL=1
+VLLM_V41_INDEX_SELECT=1
+VLLM_V41_INDEX_SELECT_WIDE=1
+VLLM_V41_INDEX_SPARSE=1
+VLLM_V41_INDEX_TC=1
+VLLM_V41_INDEX_WARP=1
+VLLM_V41_KV_DIRECT_SCRATCH=1
+VLLM_V41_KV_PAGES=1
+VLLM_V41_MULTI_SEQ_PROMPT_END_HOLD=128
+VLLM_V41_PP_ALIGN_BURSTS=1
+VLLM_V41_PP_ALIGN_READS=1
+VLLM_V41_PP_ANSWER_NO_SLEEP=1
+VLLM_V41_PP_DECODE_PHASE=1
+VLLM_V41_PP_EMPTY_AHEAD=1
+VLLM_V41_PP_LEAN_HANDOFF=1
+VLLM_V41_PP_LOOP_STATS=64
+VLLM_V41_PP_MID_PREFILL_SKIP=1
+VLLM_V41_PP_SKIP_RESIDUAL=1
+VLLM_V41_PP_TURN_CHUNKS=3
+VLLM_V41_PREFIX_RAM=1
+VLLM_V41_PREFIX_TOKEN_CACHE=1
+VLLM_V41_QB6=1
+VLLM_V41_QB6_XOR=1
+VLLM_V41_QKV6=1
+VLLM_V41_QKV_ROWS=1
+VLLM_V41_ROUTE6=1
+VLLM_V41_SCORE6=1
+VLLM_V41_SCORE_PAIRS=1
+VLLM_V41_SCORE_PREFILL=1
+VLLM_V41_SHARED6=1
+VLLM_V41_STORE=1
+VLLM_V41_STORE_CONVERSATION_DISK_BYTES=429496729600
+VLLM_V41_STORE_CONVERSATION_RAM_BYTES=68719476736
+VLLM_V41_STORE_PINNED_DISK_BYTES=214748364800
+VLLM_V41_STORE_PINNED_RAM_BYTES=25769803776
+VLLM_V41_SWIGLU6=1
+VLLM_V41_SWIGLU_TAIL=1
+VLLM_V41_WOA6=1
+VLLM_V41_WOB6=1
+VLLM_V41_WOB6_XOR=1
+VLLM_V41_WO_A_BATCHED_4K=1
+```
+
 What follows is how we run the served build, the fifth release's serving set: kit `PP3KIT11-over-cut` with the twenty
 adopted lines, four slots, 175 W per card and a 1,452 MHz clock ceiling. It comes from
 [docs/OPERATIONS.md](docs/OPERATIONS.md), [engine/README.md](engine/README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
