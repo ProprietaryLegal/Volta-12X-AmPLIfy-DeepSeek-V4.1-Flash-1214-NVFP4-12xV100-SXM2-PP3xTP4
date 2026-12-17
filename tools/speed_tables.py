@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Fill the speed tables and the speed chart of this repository from one bench file (standard library only).
 
-usage: python3 tools/speed_tables.py BENCH.jsonl [--conditions "..."] [--html FILE]
+usage: python3 tools/speed_tables.py BENCH.jsonl [--conditions "..."] [--html FILE] [--svg-dir DIR] [--no-repo]
 
 Writes, from the jsonl alone (nothing typed here but the conditions line):
   README.md                     the block between <!-- speed:begin --> and <!-- speed:end -->
   docs/speed-1214.md            every cell of the file
   docs/img/speed-1214-{light,dark}.svg
-  --html FILE                   optional: the same two README tables as an HTML fragment (for a web page)
+  --html FILE                   optional: the same two README tables as HTML, between the <!-- speed:begin --> and
+                                <!-- speed:end --> lines of FILE (a web page's source)
+  --svg-dir DIR                 optional: also write the two charts into DIR
+  --no-repo                     write only --html and --svg-dir (this script copied beside a web page's source)
 
 One jsonl row per cell, as the bench writes it: kind (code, prose, ...), length (prompt tokens), streams (requests
 released together), ttft_s (each request's first token, sorted), prefill_total (prompt tokens of all requests over the
@@ -157,9 +160,9 @@ def chart(c, th):
 
 
 def html_tables(h1, r1, h2, r2, n):
-    tab = lambda h, r: ("<table>\n<thead><tr>" + "".join(f"<th>{html.escape(x)}</th>" for x in h) + "</tr></thead>\n<tbody>\n"
+    tab = lambda h, r: ("<div class=\"table-scroll\">\n<table>\n<thead><tr>" + "".join(f"<th>{html.escape(x)}</th>" for x in h) + "</tr></thead>\n<tbody>\n"
                         + "".join("<tr>" + "".join(f"<td>{html.escape(x)}</td>" for x in row) + "</tr>\n" for row in r)
-                        + "</tbody>\n</table>")
+                        + "</tbody>\n</table>\n</div>")
     return (f"<p class=\"speed-conditions\">{html.escape(CONDITIONS)}.</p>\n<h3>One request</h3>\n{tab(h1, r1)}\n"
             f"<h3>Several requests at once, {K(n)} tokens each</h3>\n{tab(h2, r2)}\n")
 
@@ -178,19 +181,30 @@ def main():
     ap.add_argument("bench")
     ap.add_argument("--conditions")
     ap.add_argument("--html", help="also replace the <!-- speed:begin --> block of this HTML file")
+    ap.add_argument("--svg-dir", help="also write the two charts into this folder")
+    ap.add_argument("--no-repo", action="store_true", help="do not write README.md, docs/speed-1214.md or docs/img")
     a = ap.parse_args()
     if a.conditions:
         CONDITIONS = a.conditions
     c = load(a.bench)
     block, parts = readme_block(c)
-    replace_block(ROOT / "README.md", "<!-- speed:begin -->", "<!-- speed:end -->", block)
-    (ROOT / "docs/speed-1214.md").write_text(full(c))
-    for name, th in THEMES.items():
-        (ROOT / f"docs/img/speed-1214-{name}.svg").write_text(chart(c, th))
+    done = []
+    if not a.no_repo:
+        replace_block(ROOT / "README.md", "<!-- speed:begin -->", "<!-- speed:end -->", block)
+        (ROOT / "docs/speed-1214.md").write_text(full(c))
+        for name, th in THEMES.items():
+            (ROOT / f"docs/img/speed-1214-{name}.svg").write_text(chart(c, th))
+        done += ["README.md", "docs/speed-1214.md", "docs/img/speed-1214-{light,dark}.svg"]
     if a.html:
         replace_block(pathlib.Path(a.html), "<!-- speed:begin -->", "<!-- speed:end -->", html_tables(*parts))
-    print(f"{len(c)} cells -> README.md, docs/speed-1214.md, docs/img/speed-1214-{{light,dark}}.svg"
-          + (f", {a.html}" if a.html else ""))
+        done.append(a.html)
+    if a.svg_dir:
+        for name, th in THEMES.items():
+            (pathlib.Path(a.svg_dir) / f"speed-1214-{name}.svg").write_text(chart(c, th))
+        done.append(f"{a.svg_dir}/speed-1214-{{light,dark}}.svg")
+    if not done:
+        raise SystemExit("nothing to write: --no-repo needs --html or --svg-dir")
+    print(f"{len(c)} cells -> " + ", ".join(done))
 
 
 if __name__ == "__main__":
