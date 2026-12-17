@@ -3,6 +3,14 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-17: sixth release, DeepSeek-V4.1-Flash-1214
+
+The build now serves DeepSeek-V4.1-Flash-1214 (LibertAIDAI's NVFP4 pack of DeepSeek's 1214) on kit
+`PP3KIT23-over-cut`, eight slots, 190 W a card. The front page is rewritten short around 1214; the 1017 page moved
+whole to [docs/legacy-1017.md](docs/legacy-1017.md). New: `tools/speed_tables.py` (tables, cell page and chart from a
+bench file), [docs/speed-1214.md](docs/speed-1214.md), the published copy of kit 23, a four-Spark comparison on the
+front page, section 0 of [RUNNING.md](RUNNING.md). The repository is renamed from `...-1017-...` to `...-1214-...`.
+
 ## 2026-11-24: fifth release
 
 The record as it stands with kit 11 serving: kits 9W, 9X, 9Y, 9Z, 10 and 11 in `kit/` (the conversation store's

@@ -2,7 +2,9 @@
 
 | File | What it is |
 |---|---|
-| [../README.md](../README.md) | the front page: what the build is and does, what each release changed with its before and after figures, the results (speed, long context and cached prompts, gates, run-time inputs, earlier serving sets), the served settings, the requirements, what did not work, what is next |
+| [../README.md](../README.md) | the front page: the 1214 build, its speed, the four-Spark comparison, what it needs, how it works, limits |
+| [speed-1214.md](speed-1214.md) | every speed cell of the 1214 bench, written by `tools/speed_tables.py` |
+| [legacy-1017.md](legacy-1017.md) | the 1017 build's front page as it stood at the fifth release: every release's changes and figures, results, quality benchmarks, served settings, what did not work |
 | [../RUNNING.md](../RUNNING.md) | how the build is run: the engine and the kit, the cards and the model files, the profile and the switches, the two-part start, the stop, a test window and its judges, the CPU checks |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | three stages and their cuts, what crosses a boundary, the scheduler's spacing rule, slots, prompt chunks and the two sources of another rounding, memory per stage, the card limit, the kits, serving without checks on the public port |
 | [OPERATIONS.md](OPERATIONS.md) | how the build is installed, started, checked and stopped |
