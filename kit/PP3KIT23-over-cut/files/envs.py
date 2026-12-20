@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from vllm.envs_metadata import bind_env_names, env_var, warn_deprecated_once
 
 if TYPE_CHECKING:
+    VLLM_V41_PROMPT_CACHE: str = "0"
     VLLM_V41_PP_CONTROL_AHEAD: bool = True
     VLLM_V41_PP_HOSTGAP_TIMING: bool = False
     VLLM_V41_PP_ALIGN_BURSTS: bool = False
@@ -25,8 +26,13 @@ if TYPE_CHECKING:
     VLLM_V41_ATTN_POST_DECODE: bool = False
     VLLM_V41_ATTN_POST_PREFILL: bool = False
     VLLM_V41_HC6_PARTS: bool = False
+    VLLM_V41_PUSH_HC6: bool = False
     VLLM_V41_HC6_FINISH: bool = False
     VLLM_V41_HC_PREFILL_PROJECT: bool = False
+    VLLM_V41_ENGRAM_DMA: bool = False
+    VLLM_V41_ENGRAM_UNPACK: bool = False
+    VLLM_V41_EXPERT_W2_K80: bool = False
+    VLLM_V41_INDEX_ROWS: bool = False
     VLLM_V41_HC_ROWS: bool = False
     VLLM_V41_GATE_ROWS: bool = False
     VLLM_V41_QKV_ROWS: bool = False
@@ -36,6 +42,9 @@ if TYPE_CHECKING:
     VLLM_V41_INDEX_SELECT_WIDE: bool = False
     VLLM_V41_SCORE6: bool = False
     VLLM_V41_INDEX_PREFILL: bool = False
+    VLLM_V41_SCORE_PUSH6: bool = False
+    VLLM_V41_PREP_SIDE6: bool = False
+    VLLM_V41_TILE_KV6: bool = False
     VLLM_V41_ATTN_QK6: bool = False
     VLLM_V41_ATTN_PV_DECODE: bool = False
     VLLM_V41_INDEX_WARP: bool = False
@@ -57,6 +66,8 @@ if TYPE_CHECKING:
     VLLM_V41_WOB6: bool = False
     VLLM_V41_SWIGLU6: bool = False
     VLLM_V41_SWIGLU_TAIL: bool = False
+    VLLM_V41_RETRY_QKV6: bool = False
+    VLLM_V41_RETRY_GATE6: bool = False
     VLLM_V41_SHARED6: bool = False
     VLLM_V41_QB6_XOR: bool = False
     VLLM_V41_WOB6_XOR: bool = False
@@ -1553,6 +1564,16 @@ def _get_weight_load_max_split_scope() -> bool:
 
 
 environment_variables: dict[str, Callable[[], Any]] = {
+    "VLLM_V41_PROMPT_CACHE": env_var(
+        lambda: env_with_choices("VLLM_V41_PROMPT_CACHE", "0", ["0", "1", "2"])(),
+        description="Borrow free V4.1 KV pages for restored prompt weights.",
+        category="experimental",
+        declared_default="0",
+        effective_default="0",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 eager prompt",),
+        user_visible=False,
+    ),
     "VLLM_V41_PP_CONTROL_AHEAD": env_var(
         lambda: env_with_choices("VLLM_V41_PP_CONTROL_AHEAD", "1", ["0", "1"])()
         == "1",
@@ -1659,6 +1680,26 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_V41_SWIGLU_TAIL": env_var(
         lambda: env_with_choices("VLLM_V41_SWIGLU_TAIL", "0", ["0", "1"])() == "1",
         description="Evaluate routed expert SwiGLU in channel pairs for 7 to 36 prompt rows.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_RETRY_QKV6": env_var(
+        lambda: env_with_choices("VLLM_V41_RETRY_QKV6", "0", ["0", "1"])() == "1",
+        description="Use the six-row Q8 projection with a bank-aligned activation tile.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 projections and routing",),
+        user_visible=False,
+    ),
+    "VLLM_V41_RETRY_GATE6": env_var(
+        lambda: env_with_choices("VLLM_V41_RETRY_GATE6", "0", ["0", "1"])() == "1",
+        description="Reuse BF16 gate operands and preserve the five exact partial sums.",
         category="experimental",
         declared_default="False",
         effective_default="False",
@@ -1836,6 +1877,16 @@ environment_variables: dict[str, Callable[[], Any]] = {
         acceleration_paths=("DeepSeek V4.1 V100 kernels",),
         user_visible=False,
     ),
+    "VLLM_V41_PUSH_HC6": env_var(
+        lambda: env_with_choices("VLLM_V41_PUSH_HC6", "0", ["0", "1"])() == "1",
+        description="Join the SM70 TP4 push and six-row 1214 HC partials in the target graph.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
     "VLLM_V41_HC6_FINISH": env_var(
         lambda: env_with_choices("VLLM_V41_HC6_FINISH", "0", ["0", "1"])() == "1",
         description="Separate coefficient warps and collapse tiles in six-row transitions.",
@@ -1849,6 +1900,46 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_V41_HC_PREFILL_PROJECT": env_var(
         lambda: env_with_choices("VLLM_V41_HC_PREFILL_PROJECT", "0", ["0", "1"])() == "1",
         description="Project mHC coefficients in fixed-order row tiles on SM70.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENGRAM_DMA": env_var(
+        lambda: env_with_choices("VLLM_V41_ENGRAM_DMA", "0", ["0", "1"])() == "1",
+        description="Copy contiguous prompt Engram requests on the current stream.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_ENGRAM_UNPACK": env_var(
+        lambda: env_with_choices("VLLM_V41_ENGRAM_UNPACK", "0", ["0", "1"])() == "1",
+        description="Read and expand each packed MXFP4 Engram prompt row once on SM70.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_EXPERT_W2_K80": env_var(
+        lambda: env_with_choices("VLLM_V41_EXPERT_W2_K80", "0", ["0", "1"])() == "1",
+        description="Group the prompt expert down projection by its 80-value partial sums.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_INDEX_ROWS": env_var(
+        lambda: env_with_choices("VLLM_V41_INDEX_ROWS", "0", ["0", "1"])() == "1",
+        description="Select prompt indices on separate TP4 rows after reducing scores.",
         category="experimental",
         declared_default="False",
         effective_default="False",
@@ -1939,6 +2030,36 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_V41_INDEX_SELECT_WIDE": env_var(
         lambda: env_with_choices("VLLM_V41_INDEX_SELECT_WIDE", "0", ["0", "1"])() == "1",
         description="Use longer count tiles above 32K on six-row index selection.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_SCORE_PUSH6": env_var(
+        lambda: env_with_choices("VLLM_V41_SCORE_PUSH6", "0", ["0", "1"])() == "1",
+        description="Send six-row partial index scores to their TP4 owner during scoring.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_PREP_SIDE6": env_var(
+        lambda: env_with_choices("VLLM_V41_PREP_SIDE6", "0", ["0", "1"])() == "1",
+        description="Overlap six-row query preparation with the indexer.",
+        category="experimental",
+        declared_default="False",
+        effective_default="False",
+        automatic_conditions=(),
+        acceleration_paths=("DeepSeek V4.1 V100 kernels",),
+        user_visible=False,
+    ),
+    "VLLM_V41_TILE_KV6": env_var(
+        lambda: env_with_choices("VLLM_V41_TILE_KV6", "0", ["0", "1"])() == "1",
+        description="Tile gathered keys for both six-row attention multiplies.",
         category="experimental",
         declared_default="False",
         effective_default="False",

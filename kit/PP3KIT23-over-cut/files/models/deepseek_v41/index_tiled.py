@@ -30,11 +30,15 @@ from __future__ import annotations
 
 import os
 import time
+from typing import TYPE_CHECKING
 
 import torch
 
 from vllm import envs
 from vllm.logger import init_logger
+
+if TYPE_CHECKING:
+    from .kv_store import V41IndexBank
 
 logger = init_logger(__name__)
 
@@ -165,7 +169,7 @@ def tc_report(force: bool = False) -> None:
         )
 
 
-def _tc_scores(out, q, w, keys, positions, heads, ratio) -> None:
+def _tc_counters(out: torch.Tensor, heads: int) -> torch.Tensor:
     if heads != 8:
         raise ValueError(f"{_TC_KNOB}=1: the tensor-core scorer takes eight index heads per rank; got {heads}")
     counters = _TC_STATE["counters"]
@@ -185,6 +189,31 @@ def _tc_scores(out, q, w, keys, positions, heads, ratio) -> None:
         raise RuntimeError(f"{_TC_KNOB}=1: one worker, one card: the counters are on {counters.device}, this call on {out.device}")
     else:
         tc_report()
+    return counters
+
+
+def push6(
+    bank: V41IndexBank,
+    q: torch.Tensor,
+    w: torch.Tensor,
+    keys: torch.Tensor,
+    positions: torch.Tensor,
+    ratio: int,
+) -> torch.Tensor:
+    """Six-row TP4 partials and live results in this store's IPC bank."""
+    counts = _tc_counters(bank.result6, q.shape[1])
+    torch.ops.v41decode.score_push6(
+        bank.own, *bank.pointers, bank.rank, bank.epochs, bank.width,
+        q.reshape(48, 128).contiguous(), w.reshape(48).contiguous(),
+        keys, positions.long(), ratio, counts,
+    )
+    if torch.cuda.is_current_stream_capturing():
+        logger.info_once("V4.1 graph captured SCORE_PUSH6", scope="process")
+    return bank.result6[:, : keys.shape[0]]
+
+
+def _tc_scores(out, q, w, keys, positions, heads, ratio) -> None:
+    counters = _tc_counters(out, heads)
     if (
         _SCORE6
         and out.shape[0] == 6

@@ -3,7 +3,7 @@
 
 import os
 from contextlib import contextmanager
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import regex as re
 import torch
@@ -33,6 +33,9 @@ try:
 except Exception:
     # For CPUs
     custom_ar = False
+
+if TYPE_CHECKING:
+    from vllm.model_executor.kernels.v41_push_hc6 import PushHC6
 
 logger = init_logger(__name__)
 _exact_tp4_logged = False
@@ -158,6 +161,7 @@ class CustomAllreduce:
         self._IS_CAPTURING = False
         self.disabled = True
         self.long_prefill_output_ptrs: list[int] | None = None
+        self.push_hc6: PushHC6 | None = None
         self.sm70_tp4_push_buffer_ptrs: list[int] | None = None
         self.sm70_tp8_hierarchical_push_buffer_ptrs: list[int] | None = None
 
@@ -378,13 +382,26 @@ class CustomAllreduce:
             and device_capability.minor == 0
         ):
             push_buffer_size = self._native.sm70_tp4_push_allreduce_buffer_size()
+            reserved = push_buffer_size
+            if envs.VLLM_V41_PUSH_HC6:
+                from vllm.model_executor.kernels import v41_push_hc6
+
+                if exact_tp4:
+                    raise ValueError("PUSH_HC6 requires the ordinary four-card push")
+                reserved += v41_push_hc6.EXTRA_BYTES
             self.sm70_tp4_push_buffer_ptrs = self.create_shared_buffer(
-                push_buffer_size,
+                reserved,
                 group=group,
             )
             self._native.register_sm70_tp4_push_allreduce_buffer(
                 self._ptr, self.sm70_tp4_push_buffer_ptrs
             )
+            if envs.VLLM_V41_PUSH_HC6:
+                with torch.cuda.device(self.device):
+                    self.push_hc6 = v41_push_hc6.PushHC6(
+                        rank, self.sm70_tp4_push_buffer_ptrs, push_buffer_size
+                    )
+                dist.barrier(group=group)
             mtp5_status = (
                 "enabled"
                 if self._policy.native.registry_bool(
@@ -1050,6 +1067,7 @@ class CustomAllreduce:
                 )
                 self.long_prefill_output_ptrs = None
             if self.sm70_tp4_push_buffer_ptrs is not None:
+                self.push_hc6 = None
                 self.free_shared_buffer(self.sm70_tp4_push_buffer_ptrs, rank=self.rank)
                 self.sm70_tp4_push_buffer_ptrs = None
             if self.sm70_tp8_hierarchical_push_buffer_ptrs is not None:

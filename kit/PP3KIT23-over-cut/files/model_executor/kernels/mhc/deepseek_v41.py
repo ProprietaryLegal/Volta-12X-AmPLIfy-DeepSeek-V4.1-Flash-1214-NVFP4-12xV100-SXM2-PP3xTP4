@@ -298,6 +298,11 @@ def fp32_projection(x, weight, *, normalized=False, eps=1e-20):
             and weight.dtype == torch.bfloat16
             and weight.shape == (384, 5120)
         ):
+            if envs.VLLM_V41_RETRY_GATE6:
+                from vllm.model_executor.kernels.v41retry_bind import gate6
+
+                gate6(x, weight, result)
+                return result
             from vllm.model_executor.kernels import v41k23
 
             v41k23.load()

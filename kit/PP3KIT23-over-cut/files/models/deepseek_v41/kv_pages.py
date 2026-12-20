@@ -18,6 +18,7 @@ import torch
 from cuda.bindings import driver as cu
 
 from vllm.model_executor.layers.quantization.gguf_shared_prefill import _DeviceView
+from vllm.models.deepseek_v41 import prompt_cache
 from vllm.models.deepseek_v41.kv_pack import C_ROW, I_ROW
 
 _MIB = 1 << 20
@@ -179,6 +180,10 @@ class SlotPages:
         if tokens <= self.end:
             return
         end = min(self.max_len, tokens + 512)
+        if prompt_cache.ENABLED and prompt_cache.resident() and any(
+            t.needed(end) > t.mapping.mapped for t in self.tables
+        ):
+            prompt_cache.release()
         for table in self.tables:
             table.grow(end)
         self.end = end

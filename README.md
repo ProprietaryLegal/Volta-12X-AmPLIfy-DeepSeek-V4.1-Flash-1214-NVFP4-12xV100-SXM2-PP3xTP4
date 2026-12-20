@@ -18,27 +18,27 @@ private tools into the record formats the kit reads.
 All figures MEASURED on our twelve cards with our own bench tool, on the serving port.
 
 <!-- speed:begin -->
-Conditions: DeepSeek-V4.1-Flash-1214, kit PP3KIT23-over-cut, twelve V100-SXM2 32 GB at 190 W a card, no clock ceiling; greedy, thinking off, 1,024 tokens out, prompts read cold, one run per cell.
+Conditions: DeepSeek-V4.1-Flash-1214, kit PP3KIT23-over-cut (92 rows, 2026-12-20), twelve V100-SXM2 32 GB at 185 W a card, no clock ceiling, memory clock 1,053 MHz on the middle stage's four cards and stock 877.5 MHz on the other eight; greedy, thinking off, 1,024 tokens out, prompts read cold, one run per cell.
 
 **One request** (writing is the request's own output rate after its first token; reading is the prompt over the time to the first token):
 
 | Context | Code: writing, tok/s | Prose: writing, tok/s | Code: reading, tok/s | Prose: reading, tok/s | First token |
 |---|---:|---:|---:|---:|---:|
-| 1K | 194.7 | 98.6 | 1,786 | 1,925 | 0.5 to 0.6 s |
-| 8K | 227.2 | 100.3 | 4,740 | 4,842 | 1.7 s |
-| 32K | 204.8 | 96.1 | 6,930 | 6,918 | 4.7 s |
-| 64K | 222.0 | 97.0 | 7,366 | 7,330 | 8.9 s |
-| 128K | 201.1 | 106.1 | 7,375 | 7,341 | 17.8 to 17.9 s |
-| 256K | 174.3 | 98.2 | 7,034 | 7,007 | 37.3 to 37.4 s |
+| 1K | 207.2 | 104.8 | 1,842 | 2,009 | 0.5 to 0.6 s |
+| 8K | 241.9 | 106.7 | 4,851 | 5,044 | 1.6 to 1.7 s |
+| 32K | 218.8 | 102.2 | 7,537 | 7,611 | 4.3 s |
+| 64K | 236.4 | 103.0 | 8,166 | 8,149 | 8.0 s |
+| 128K | 213.7 | 112.4 | 8,220 | 8,208 | 15.9 to 16.0 s |
+| 256K | 188.2 | 106.3 | 7,838 | 7,800 | 33.4 to 33.6 s |
 
 **Several requests at once, 32K tokens each**, released together (each request's own writing rate, their sum, and the first tokens from the first to the last request):
 
 | Requests | Code: each, tok/s | Code: sum, tok/s | Prose: each, tok/s | Prose: sum, tok/s | First tokens |
 |---|---:|---:|---:|---:|---:|
-| 1 | 204.8 | 205 | 96.1 | 96 | 4.7 s |
-| 2 | 194.1 to 202.6 | 397 | 93.0 to 95.0 | 188 | 8.8 to 9.1 s |
-| 3 | 157.0 to 169.0 | 489 | 76.7 to 79.5 | 234 | 12.9 to 13.4 s |
-| 4 | 116.8 to 126.7 | 487 | 57.3 to 59.6 | 234 | 17.0 to 17.8 s |
+| 1 | 218.8 | 219 | 102.2 | 102 | 4.3 s |
+| 2 | 206.2 to 216.2 | 422 | 99.1 to 101.3 | 200 | 7.9 to 8.2 s |
+| 3 | 160.8 to 173.0 | 500 | 78.5 to 81.3 | 240 | 11.7 to 12.2 s |
+| 4 | 119.3 to 129.4 | 497 | 58.6 to 60.9 | 239 | 15.4 to 16.1 s |
 <!-- speed:end -->
 
 <picture>
@@ -53,6 +53,38 @@ text it generates (code drafts well, prose less), so read the figures as bands o
 request per step, so prompts released together share one reading speed: their first tokens arrive close together, once
 all of them are read, and then they write together.
 
+Eight requests at once (the build has eight slots), released together, summed over the eight: 461 tok/s code and 242
+prose at 1K each, 529 and 239 at 64K each, 481 and 261 at 128K each; at 64K the eight first tokens arrive after 60 to
+62 s, at 128K after 124 to 126 s. Eight requests of 8K or 32K released together were read one after another in this
+run (the last first token after 32 to 39 s and after 61 to 67 s), so those cells have no simultaneous writing figure and are left out of
+the tables.
+
+**What changed since the first 1214 tables (2026-12-17).** The same bench, cell for cell: one request writes 5.9 to
+8.2 % faster and reads prompts of 32K and more 8.8 to 11.8 % faster (128K: first token after 15.9 s, was 17.8 s).
+Between the two runs: prepared dense projection weights for full prompt chunks, ten new exact kernels for the six-row
+decode step and the prompt read ([kit README](kit/PP3KIT23-over-cut/README.md), "The two re-cuts"), the memory clock of
+the middle stage's four cards raised from 877.5 to 1,053 MHz, and the power limit lowered from 190 to 185 W a card. The
+run does not separate them. No change alters rounding: the build repeats the same seven reference answers token for
+token.
+
+### vLLM's own benchmark
+
+`vllm bench serve` (the engine's own benchmark tool, version 1.5.2.dev of our engine copy) against the serving port:
+`--dataset-name random`, `--request-rate inf`, temperature 0, `--ignore-eos`, eight prompts per unit of concurrency,
+same conditions as above. MEASURED, one run each, no failed request.
+
+| Prompt / output tokens | Concurrency | Requests | Output tok/s | Total tok/s | Mean first token | Median first token | Mean time per output token | Mean end to end |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,024 / 128 | 1 | 8 | 83.9 | 755 | 0.55 s | 0.55 s | 7.7 ms | 1.53 s |
+| 1,024 / 128 | 4 | 32 | 167.2 | 1,505 | 0.51 s | 0.53 s | 19.5 ms | 2.99 s |
+| 1,024 / 128 | 8 | 64 | 198.9 | 1,790 | 0.63 s | 0.52 s | 34.8 ms | 5.05 s |
+| 8,192 / 256 | 1 | 8 | 85.1 | 2,807 | 1.62 s | 1.61 s | 5.5 ms | 3.01 s |
+| 8,192 / 256 | 4 | 32 | 109.0 | 3,596 | 6.93 s | 8.29 s | 8.0 ms | 8.96 s |
+| 8,192 / 256 | 8 | 64 | 149.5 | 4,933 | 9.79 s | 11.82 s | 12.0 ms | 12.84 s |
+
+Its output rate divides the output tokens by the whole run, reading included, and its prompts are random tokens, which
+the drafter predicts poorly; the code and prose tables above are the build's writing speed on text.
+
 ## Against four DGX Sparks
 
 The one published four-Spark result for 1214 we could verify: [tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks](https://github.com/tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks)
@@ -63,13 +95,13 @@ thinking off, one-line prompts of a few dozen tokens, 200 tokens out. Ours: the 
 
 | Cell | Four Sparks, EXL3 / native | This build |
 |---|---:|---:|
-| Code, writing, one request | 142.9 / 123.8 tok/s | 194.7 |
-| Code, writing, each of four requests | 70.1 / 55.9 | 105.8 to 121.2 |
-| Prose, writing, one request | 75.0 / 72.7 | 98.6 |
-| Prose, writing, each of four requests | 44.6 / 40.3 | 57.6 to 61.4 |
-| Cold read, one request | 2,755 / 3,003 tok/s at 93,335 tokens (filler text) | 7,366 code / 7,330 prose at 65,536; 7,375 / 7,341 at 131,072 |
+| Code, writing, one request | 142.9 / 123.8 tok/s | 207.2 |
+| Code, writing, each of four requests | 70.1 / 55.9 | 107.6 to 123.9 |
+| Prose, writing, one request | 75.0 / 72.7 | 104.8 |
+| Prose, writing, each of four requests | 44.6 / 40.3 | 58.6 to 62.8 |
+| Cold read, one request | 2,755 / 3,003 tok/s at 93,335 tokens (filler text) | 8,166 code / 8,149 prose at 65,536; 8,220 / 8,208 at 131,072 |
 
-In these cells this build writes faster per request and reads long prompts at least 2.4 times as fast. The Sparks build
+In these cells this build writes faster per request and reads long prompts at least 2.7 times as fast. The Sparks build
 holds more: 1,048,576 tokens a request and sixteen such chats at once, against 524,288 and eight here. Its first token on
 a short prompt (0.15 to 0.21 s on a few dozen tokens) has no matching cell here. Its aggregate over eight prompt kinds is
 not compared. We found no other published four-Spark figures for code or prose.
@@ -104,7 +136,7 @@ not compared. We found no other published four-Spark figures for code or prose.
 
 ## Kits and running it
 
-[`kit/PP3KIT23-over-cut`](kit/PP3KIT23-over-cut/) serves 1214: 73 files, 58 published. Withheld, as in the kits before it:
+[`kit/PP3KIT23-over-cut`](kit/PP3KIT23-over-cut/) serves 1214: 92 files, 67 published (re-cut 2026-12-20). Withheld, as in the kits before it:
 the conversation store's modules, the compiled libraries (build them from its `lib/`) and the pack tool's `apply.sh`.
 Earlier kits, back to the first three-stage kit, are in `kit/` with their states in [engine/README.md](engine/README.md).
 [RUNNING.md](RUNNING.md) gives the steps and the switches that serve. Our launcher and window driver name our host's

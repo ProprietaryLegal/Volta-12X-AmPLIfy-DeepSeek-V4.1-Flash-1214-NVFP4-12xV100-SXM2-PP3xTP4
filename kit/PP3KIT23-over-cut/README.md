@@ -2,7 +2,10 @@
 
 The kit that serves DeepSeek-V4.1-Flash-1214 on the twelve cards (published 2026-12-17). It carries kit 11 and every
 change made for 1214 since (kits 12 to 23, never published one by one) as whole engine files over the base engine
-`f20d155`. `MANIFEST` has 73 rows: the base and new sha256 of every file it replaces or adds.
+`f20d155`. `MANIFEST` has 92 rows: the base and new sha256 of every file it replaces or adds. The kit was re-cut twice
+after its first publication under the same name, first to 75 rows (prepared dense projection weights and a store reader
+fix), then to 92 rows (ten exact six-row and prompt-read switches); the section on the two re-cuts below names them. The name
+alone does not tell the cuts apart: check the `MANIFEST`.
 
 **What it adds over kit 11.** Every new path is behind a default-off `VLLM_V41_*` switch and is taken only at the shapes
 named; everything else keeps the earlier dispatch. The switches that serve are listed in [RUNNING.md](../../RUNNING.md).
@@ -56,6 +59,43 @@ Kit 23's own switches (the earlier kits' switches are named in `files/envs.py`):
 | C2_ROWS | Gather the replicated FP32 projections before pooling the full sequence | 4,092 rows at the ratio-2 sources only |
 | ENCODING_1214 | Apply the 1214 control-id rules introduced in kit 12 | Verify accepted prompt ids in both modes before adoption |
 
+## The two re-cuts
+
+Every switch below is default-off and changes no rounding: each keeps the reduction order and the single final
+rounding of the path it replaces. With all twelve on, 1214 repeated its seven accepted reference answers token for
+token. All twelve are on in what serves ([RUNNING.md](../../RUNNING.md)); an absent line keeps the earlier dispatch.
+
+| VLLM_V41_ suffix | Work changed | Where it applies |
+|---|---|---|
+| PROMPT_CACHE=2 | Keep the dense query and output expansion weights (wq_b, wo_b) in FP16 in card memory freed by the KV pages, instead of expanding them for every chunk | Full prompt chunks of 4,092 and 4,096 rows, eager only. Needs KV_PAGES. Borrows up to 560 MiB a card on the first two stages and 480 MiB on the last, given back before any slot maps more memory. Mode 1 is a research control, not served |
+| STORE_EMPTY_ROWS | Accept a zero-length row file after checking the file, its size and its checksum | The conversation store's reader (a record written at a multiple of 16,384 tokens or one token later). In the withheld store modules |
+| ENGRAM_DMA | Split each 48-entry hash row into the two contiguous lists the reader expects and copy each list in one transfer on the current stream | Prompt Engram reads; the per-channel check, release, wait and consume stay in order |
+| ENGRAM_UNPACK | Load eight 144-byte MXFP4 rows per block once and expand each row in one warp, multiplying in FP32 and rounding to half once | Prompt Engram reads of the MXFP4 table, row counts in multiples of 24 |
+| EXPERT_W2_K80 | Seven double-buffered 80-value tiles and a 16-value tail for the expert down projection, with the same eight accumulators and merge order | Prompt expert panels at 192 to 4,096 tokens (EXPERT_PANELS), no weight repacking |
+| INDEX_ROWS | After the unchanged four-card sum of the scores, each card selects one quarter of the rows and the results are gathered in place | Prompt index selection on TP4 PyNCCL, within the bounds that keep the selector's dispatch (`index_fuse._share_rows`) |
+| SCORE_PUSH6 | Each card sends its partial index scores to the card that owns the 128-key stripe; the owner adds the four in rank order and writes the sum to all four cards. Long histories send half the score data | Six-row SCORE6 scoring on the tiled index. Direct reads below 40,960 keys at ratio 1 and 81,920 at ratio 2. Up to 6.01 MiB more per card inside the existing IPC allocation |
+| TILE_KV6 | Gather the 128 window keys and 512 selected keys in 16 × 16 tiles that one warp reads in one pass for both attention multiplies | Six-row direct packed attention with the hot gather, QK6 and PV_DECODE; working memory only, the stored keys keep their layout |
+| PREP_SIDE6 | Run the head projection and rotation of the query on a second stream; the indexer waits for the low-rank query, attention for the rest | Six-row graphs at indexer layers with their own compressor (first two stages) |
+| PUSH_HC6 | One kernel for the four-card push all-reduce and the first part of the following mHC transition | The target model's six-row graph wherever a mix follows. Needs HC6_PARTS, HC6_FINISH and the ordinary four-card push; not with TP_EXACT_SUM. 491,776 bytes more per card inside the existing IPC allocation |
+| RETRY_QKV6 | Six-row Q8 query and KV projections with a bank-aligned activation tile, keeping the four cumulative sums and their order | Inside QKV6: six rows, 5,120 inputs, widths 1,280 and 512 |
+| RETRY_GATE6 | Six-row BF16 expert-gate projection reusing its operands; groups of eight threads reproduce each of the twenty original warp sums | Inside GATE6: 384 FP32 scores per row; the existing selector assigns the experts |
+
+Two more store switches of the first re-cut, `STORE_LRU` and `STORE_VERIFY4` (a faster save path), are in the withheld
+store modules and off.
+
+**Libraries of the second re-cut.** Five new libraries, each loaded beside its Python file and checked against its
+`.sha256` before use: `v41decode_ops.so` (TILE_KV6, SCORE_PUSH6; sources `lib/v41decode/`, build with its
+`build.py`), `v41pf20.so` (ENGRAM_DMA, ENGRAM_UNPACK; `lib/v41pf20/`), `v41pfw2.so` (EXPERT_W2_K80; `lib/v41pfw2/`),
+`v41retry.so` (RETRY_QKV6, RETRY_GATE6) and `v41_push_hc6_sm70.so` (PUSH_HC6). For `v41retry.so`, `lib/v41retry/prepare.py
+ENGINE_SRC OUT` stages `retry.cu` as `v41retry.cu` with the Q8 load helpers it cuts from the engine's
+`csrc/sm70_turbomind/ops/gguf_dmv13_x.cuh` (pinned by sha256). Our two plain builds, `v41retry.so` from that folder and
+`v41_push_hc6_sm70.so` from `lib/v41_push_hc6/v41_push_hc6.cu`, were one `nvcc -std=c++17 --diag-error=940
+-Xcompiler=-Werror=return-type -O3 -arch=sm_70 --shared -Xcompiler=-fPIC --ptxas-options=-v -lineinfo` each, CUDA 12.8,
+no register spill allowed. `check_layout.cpp` (C++17, assertions on) checks the score exchange's scratch layout for every
+supported bank width. The replays in `tests/v41decode/` compare TILE_KV6 and SCORE_PUSH6 (including four processes over
+the real IPC allocation and CUDA graph replay) and PREP_SIDE6 against the kit 23 path on captured 1214 inputs; the
+captures are not published.
+
 **Numerics.** Each kernel keeps the reduction order of the path it replaces (ordered partial sums, the FP32 activation
 expression, the original head reduction); index selection orders by value with the sign of zero and takes the lowest
 position on a tie. The proof of each is a replay of real captured inputs against the original path on one V100, under
@@ -63,7 +103,8 @@ compute-sanitizer at each kernel's smallest and largest shape (`tests/v41k23/`, 
 are not published. On the cards, 1214 with this kit repeats its own seven long reference answers token for token.
 
 **Files.** Withheld, as in kits 9X to 11: the conversation store's eight modules and its test, the compiled libraries
-(`v41k23_ops.so`, `v41tiles.so`, `v41qpn576.so`, `v41mhc.so`) and their `.sha256` pins, and `apply.sh`
+(`v41k23_ops.so`, `v41tiles.so`, `v41qpn576.so`, `v41mhc.so`, and since the second re-cut `v41decode_ops.so`,
+`v41pf20.so`, `v41pfw2.so`, `v41retry.so`, `v41_push_hc6_sm70.so`) and their `.sha256` pins, and `apply.sh`
 (it calls the withheld pack tool). Their MANIFEST rows keep the private sha256. Build the libraries from `lib/` with
 CUDA 12.x and the serving interpreter, server down (`lib/*/build.py`; `lib/SHA256SUMS` pins every source), then
 write each library's own sha256 into its `.sha256` file and its MANIFEST row. `apply_files.sh` installs the files
@@ -71,6 +112,12 @@ into the engine's source tree and venv and checks every digest; `rollback_files.
 
 **Published copy.** Comment lines naming private hosts, folders, repositories, reviewers or people were reworded. The
 kernel library's working name was renamed throughout to `v41k23` (file names, identifiers, the torch op namespace,
-messages); nothing else in the code changed. Every published file's sha256 in `MANIFEST` is recomputed. The CUDA tile
+messages), and the second re-cut's working label in `model.py`'s graph-settings log line to `K23`; nothing else in the
+code changed. Every published file's sha256 in `MANIFEST` is recomputed. The CUDA tile
 kernels in `lib/v41tiles/` adapt the engine's grouped SM70 MoE and QPN code, derived from v100-skinny (MIT, notice kept in
 `lib/v41tiles/LICENSE.v100-skinny`), and reuse the load, unpack and MMA helpers of the engine's `gguf_dmv13_x.cuh`.
+`lib/v41pfw2/` adapts `lib/v41tiles/panels.cu` and `fp4.cuh` (the same notice kept in `lib/v41pfw2/LICENSE.v100-skinny`);
+`lib/v41retry/` uses the engine's Q8 helpers of `gguf_dmv13_x.cuh` and the arithmetic of `lib/v41tiles/dense.cu` and
+`lib/v41k23/routing.cu`; `lib/v41_push_hc6/` follows the push protocol of the engine's `custom_all_reduce.cuh`;
+`lib/v41decode/` derives from `lib/v41k23/attention.cu`, `chain.cu` and `score6.cu` and the engine's live-prefix index
+reduce. The Engram kernels of `lib/v41pf20/` are new.

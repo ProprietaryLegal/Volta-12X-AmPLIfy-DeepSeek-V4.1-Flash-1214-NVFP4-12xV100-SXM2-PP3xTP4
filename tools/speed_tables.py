@@ -20,7 +20,8 @@ field is ignored. A cell missing from the file is left out; a duplicated cell st
 import argparse, html, json, pathlib, re, sys
 
 # The one line to change when the bench conditions change:
-CONDITIONS = ("DeepSeek-V4.1-Flash-1214, kit PP3KIT23-over-cut, twelve V100-SXM2 32 GB at 190 W a card, no clock ceiling; "
+CONDITIONS = ("DeepSeek-V4.1-Flash-1214, kit PP3KIT23-over-cut (92 rows, 2026-12-20), twelve V100-SXM2 32 GB at 185 W a card, no "
+              "clock ceiling, memory clock 1,053 MHz on the middle stage's four cards and stock 877.5 MHz on the other eight; "
               "greedy, thinking off, 1,024 tokens out, prompts read cold, one run per cell")
 
 KINDS = ("code", "prose")            # shown in this order; other kinds in the file are ignored

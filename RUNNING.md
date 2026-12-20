@@ -17,7 +17,7 @@ not replace.**
   4096`, CUDA graphs for 1 to 6 rows, DSpark with 5 speculative tokens, thinking on by default (a request can pass
   `chat_template_kwargs {"thinking": false}`).
 - **Cards**: the stage order is fixed, and on our host `NCCL_P2P_LEVEL=PXB` is required (direct copies between the two
-  PCIe root ports lost words silently). 190 W a card, no clock ceiling, for the published figures.
+  PCIe root ports lost words silently). 185 W a card, no clock ceiling, and the memory clock of the middle stage's four cards at 1,053 MHz (the other eight at stock 877.5 MHz), for the published figures.
 - **Switches that serve** (the serving environment besides the store's folder):
 
 ```sh
@@ -39,6 +39,8 @@ VLLM_V41_DETOK_TAIL=1
 VLLM_V41_DRAFT_GEMV2=1
 VLLM_V41_EMPTY_CACHE_TOKENS=8192
 VLLM_V41_ENCODING_1214=1
+VLLM_V41_ENGRAM_DMA=1
+VLLM_V41_ENGRAM_UNPACK=1
 VLLM_V41_EXPERT6_W13=1
 VLLM_V41_EXPERT6_W2=1
 VLLM_V41_EXPERT_DECODE=1
@@ -48,6 +50,7 @@ VLLM_V41_EXPERT_PANELS=1
 VLLM_V41_EXPERT_PREFILL=1
 VLLM_V41_EXPERT_REDUCE_PREFILL=1
 VLLM_V41_EXPERT_W13_K64=1
+VLLM_V41_EXPERT_W2_K80=1
 VLLM_V41_GATE6=1
 VLLM_V41_GATE_ROWS=1
 VLLM_V41_GROUP6=1
@@ -58,6 +61,7 @@ VLLM_V41_HC_PREFILL_MIX=1
 VLLM_V41_HC_PREFILL_PROJECT=1
 VLLM_V41_HC_ROWS=1
 VLLM_V41_INDEX_PREFILL=1
+VLLM_V41_INDEX_ROWS=1
 VLLM_V41_INDEX_SELECT=1
 VLLM_V41_INDEX_SELECT_WIDE=1
 VLLM_V41_INDEX_SPARSE=1
@@ -78,22 +82,30 @@ VLLM_V41_PP_SKIP_RESIDUAL=1
 VLLM_V41_PP_TURN_CHUNKS=3
 VLLM_V41_PREFIX_RAM=1
 VLLM_V41_PREFIX_TOKEN_CACHE=1
+VLLM_V41_PREP_SIDE6=1
+VLLM_V41_PROMPT_CACHE=2
+VLLM_V41_PUSH_HC6=1
 VLLM_V41_QB6=1
 VLLM_V41_QB6_XOR=1
 VLLM_V41_QKV6=1
 VLLM_V41_QKV_ROWS=1
+VLLM_V41_RETRY_GATE6=1
+VLLM_V41_RETRY_QKV6=1
 VLLM_V41_ROUTE6=1
 VLLM_V41_SCORE6=1
 VLLM_V41_SCORE_PAIRS=1
 VLLM_V41_SCORE_PREFILL=1
+VLLM_V41_SCORE_PUSH6=1
 VLLM_V41_SHARED6=1
 VLLM_V41_STORE=1
 VLLM_V41_STORE_CONVERSATION_DISK_BYTES=429496729600
 VLLM_V41_STORE_CONVERSATION_RAM_BYTES=68719476736
+VLLM_V41_STORE_EMPTY_ROWS=1
 VLLM_V41_STORE_PINNED_DISK_BYTES=214748364800
 VLLM_V41_STORE_PINNED_RAM_BYTES=25769803776
 VLLM_V41_SWIGLU6=1
 VLLM_V41_SWIGLU_TAIL=1
+VLLM_V41_TILE_KV6=1
 VLLM_V41_WOA6=1
 VLLM_V41_WOB6=1
 VLLM_V41_WOB6_XOR=1
@@ -302,5 +314,5 @@ make check    # bash tools/check_data_boundary.sh --tree HEAD
 ```
 
 On the tree of this page `make test` gives 41 passed and `make check` prints `data-boundary: OK`. The tests read real log
-lines from `tests/data/`. Every published kit file matches its `MANIFEST` (491 of 491 files in 26 kits, 52 rows withheld; check with
+lines from `tests/data/`. Every published kit file matches its `MANIFEST` (558 of 558 files in 27 kits, 77 rows withheld; check with
 `sha256sum` against the third column).

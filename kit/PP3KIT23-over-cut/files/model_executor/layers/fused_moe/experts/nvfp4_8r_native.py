@@ -302,6 +302,17 @@ def _load_packed_qpn() -> None:
         raise RuntimeError(f"{library} did not register v41qpn576.w2")
 
 
+def _load_w2_k80() -> None:
+    library = Path(__file__).with_name("v41pfw2.so")
+    if not hasattr(torch.ops.v41pfw2, "w2"):
+        digest = library.with_suffix(".sha256").read_text().strip()
+        if hashlib.sha256(library.read_bytes()).hexdigest() != digest:
+            raise RuntimeError(f"expert W2 library digest mismatch: {library}")
+        torch.ops.load_library(str(library))
+    if not hasattr(torch.ops.v41pfw2, "w2"):
+        raise RuntimeError(f"{library} did not register v41pfw2.w2")
+
+
 def _load_tiles() -> None:
     library = Path(__file__).with_name("v41tiles.so")
     if not hasattr(torch.ops.v41tiles, "w13"):
@@ -812,6 +823,11 @@ class NativeV41Moe:
         self.tile_prefill = envs.VLLM_V41_EXPERT_PREFILL
         self.expert_panels = envs.VLLM_V41_EXPERT_PANELS
         self.w13_k64 = envs.VLLM_V41_EXPERT_W13_K64
+        self.w2_k80 = envs.VLLM_V41_EXPERT_W2_K80
+        if self.w2_k80:
+            if not self.expert_panels:
+                raise ValueError("VLLM_V41_EXPERT_W2_K80 requires expert panels")
+            _load_w2_k80()
         self.reduce_prefill = envs.VLLM_V41_EXPERT_REDUCE_PREFILL
         self.inter_full = envs.VLLM_V41_EXPERT_INTER_FULL
         self.six_w13 = envs.VLLM_V41_EXPERT6_W13
@@ -1232,6 +1248,8 @@ class NativeV41Moe:
             q, sc, g = names
             if first and self.w13_k64 and 192 <= m <= 4096:
                 torch.ops.v41tiles.w13_k64(xin, e.q13, e.s13, e.g1, *hot_launch, y)
+            elif not first and self.w2_k80 and 192 <= m <= 4096:
+                torch.ops.v41pfw2.w2(xin, e.q2, e.s2, e.g2, *hot_launch, y)
             elif self.expert_panels and 192 <= m <= 4096:
                 op = torch.ops.v41tiles.w13_panels if first else torch.ops.v41tiles.w2_panels
                 op(xin, getattr(e, q), getattr(e, sc), getattr(e, g), *hot_launch, y)

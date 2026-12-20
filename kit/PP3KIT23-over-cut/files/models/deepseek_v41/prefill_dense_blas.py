@@ -7,8 +7,8 @@ The Python adapter independently admits M4092 and M4096 with the 4K switch.
 
 Each worker device/compute-stream owns22MiB: canonical codes4MiB,
 canonical statistics2MiB and restored FP16 weights16MiB. The owner is shared
-across projections on that stream, never across independent streams. Nothing
-is a per-layer weight cache. No runtime compiler or alternative library exists.
+across projections on that stream, never across independent streams. The
+optional prompt cache owns its per-layer copies separately.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import torch
 from vllm.logger import init_logger
 from vllm.utils.torch_utils import direct_register_custom_op
 
-from . import dense_tm
+from . import dense_tm, prompt_cache
 
 ADMITTED_ROWS = (8188,)
 ALGORITHM = -1
@@ -232,13 +232,20 @@ def _project(
     if not four_k and not _LOGGED:
         logger.info("V4.1 S4 prefill wo_a native-batched candidate active")
         _LOGGED = True
-    torch.ops._C.gguf_dense_restore_canonical_sm70_out(
-        owner.weight, owner.stats, codes, high, scales, 1, 4096, 2048
-    )
-    torch.ops._C.gguf_affine_dequantize_sm70_out(
-        owner.restored, owner.weight, owner.stats, 5, 32
-    )
-    result = torch.ops.k3s4.project(output.contiguous(), owner.restored, 2, ALGORITHM)
+    restored = None
+    if prompt_cache.ENABLED and four_k:
+        restored = prompt_cache.wo_a(
+            codes, high, scales, owner.weight, owner.stats
+        )
+    if restored is None:
+        torch.ops._C.gguf_dense_restore_canonical_sm70_out(
+            owner.weight, owner.stats, codes, high, scales, 1, 4096, 2048
+        )
+        torch.ops._C.gguf_affine_dequantize_sm70_out(
+            owner.restored, owner.weight, owner.stats, 5, 32
+        )
+        restored = owner.restored
+    result = torch.ops.k3s4.project(output.contiguous(), restored, 2, ALGORITHM)
     if result.untyped_storage().data_ptr() in {
         t.untyped_storage().data_ptr()
         for t in (owner.weight, owner.stats, owner.restored)

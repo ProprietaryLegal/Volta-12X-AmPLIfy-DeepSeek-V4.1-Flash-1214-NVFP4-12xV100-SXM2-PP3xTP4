@@ -909,6 +909,21 @@ elif _v41idx_getenv("VLLM_V41_INDEX_TC", "0") not in ("", "0"):
     raise ValueError("VLLM_V41_INDEX_TC needs VLLM_V41_INDEX_TILED=1")
 
 
+_SCORE_PUSH6 = envs.VLLM_V41_SCORE_PUSH6
+if _SCORE_PUSH6:
+    if not (
+        _INDEX_TILED and index_tiled._TC and envs.VLLM_V41_SCORE6
+        and envs.VLLM_V41_INDEX_REDUCE == "1"
+    ):
+        raise ValueError(
+            "VLLM_V41_SCORE_PUSH6 requires INDEX_TILED, INDEX_TC, SCORE6 "
+            "and INDEX_REDUCE"
+        )
+    from vllm.model_executor.kernels import v41decode
+
+    v41decode.load()
+
+
 _CUDA_INDEX = {}
 
 
@@ -979,7 +994,10 @@ def select_packed_positions(
             scores = torch.empty(
                 tokens, keys.shape[0], dtype=torch.float16, device=q.device
             )
-        if _INDEX_TILED:
+        push = _SCORE_PUSH6 and live and tokens == 6 and heads == 8
+        if push:
+            scores = index_tiled.push6(bank, q, weights, keys, positions, ratio)
+        elif _INDEX_TILED:
             index_tiled.scores(
                 scores,
                 q.reshape(-1, 128).contiguous(),
@@ -1020,10 +1038,11 @@ def select_packed_positions(
                 BLOCKS=_DECODE_BLOCKS,
                 num_warps=4,
             )
-        if live:
-            scores = _index_reduce_live(bank, scores, positions, ratio, keys.shape[0])
-        else:
-            scores = all_reduce(scores)
+        if not push:
+            if live:
+                scores = _index_reduce_live(bank, scores, positions, ratio, keys.shape[0])
+            else:
+                scores = all_reduce(scores)
         result = torch.empty(tokens, top_k, dtype=torch.int32, device=q.device)
         if keys.shape[0] > 16384:
             from vllm.models.deepseek_v41.index_topk import index_topk_parallel
@@ -1178,6 +1197,21 @@ _ATTN_CHAIN = _ATTN_CHAIN_VALUE == "1"
 _ATTN_CHAIN_LOGGED = []
 _QK6 = envs.VLLM_V41_ATTN_QK6
 _PV_DECODE = envs.VLLM_V41_ATTN_PV_DECODE
+_TILE_KV6 = envs.VLLM_V41_TILE_KV6
+if _TILE_KV6:
+    if not (
+        _ATTN_FUSED and _ATTN_CHAIN and _QK6 and _PV_DECODE
+        and envs.VLLM_V41_ATTN_HOT_DECODE
+    ):
+        raise ValueError(
+            "VLLM_V41_TILE_KV6 requires direct packed attention with "
+            "ATTN_FUSED, ATTN_CHAIN, ATTN_QK6, ATTN_PV_DECODE and ATTN_HOT_DECODE"
+        )
+    from vllm.logger import init_logger
+    from vllm.model_executor.kernels import v41decode
+
+    _tile_logger = init_logger(__name__)
+    v41decode.load()
 if _ATTN_CHAIN:
     torch.ops.load_library(__import__("os").path.join(__import__("os").path.dirname(__file__), "k2attn.so"))
 
@@ -1209,6 +1243,57 @@ def _sink_softmax(
     tl.store(probs + row * WIDTH + col, p.to(tl.float16), mask=inside)
 
 
+def _attention_probs(
+    scores: torch.Tensor,
+    unused: torch.Tensor,
+    attn_sink: torch.Tensor,
+    scale: float,
+) -> torch.Tensor:
+    n, heads, width = scores.shape
+    probs = torch.empty(n, heads, width, dtype=torch.float16, device=scores.device)
+    _sink_softmax[(n * heads,)](
+        scores,
+        unused,
+        attn_sink,
+        probs,
+        scale,
+        HEADS=heads,
+        WIDTH=width,
+        BLOCK=triton.next_power_of_2(width),
+        num_warps=4,
+    )
+    return probs
+
+
+def _attend_tiled6(
+    q: torch.Tensor,
+    ring: torch.Tensor,
+    values: torch.Tensor,
+    positions: torch.Tensor,
+    valid_tokens: torch.Tensor,
+    selected: torch.Tensor,
+    hot: torch.Tensor,
+    keys: torch.Tensor,
+    unused: torch.Tensor,
+    grid: int,
+    ratio: int,
+    sink: torch.Tensor,
+    result: torch.Tensor,
+) -> None:
+    # Layout belongs to the share generation. Exactly eight 16-key tiles
+    # are the window. A partial gather does not touch the remaining 32.
+    keys = keys.view(6, 40, 32, 16, 16)
+    scores = torch.empty((6, 16, 640), dtype=torch.float32, device=q.device)
+    torch.ops.v41decode.tile_keys(
+        ring, values, positions, valid_tokens, selected, hot, keys, unused, ratio, grid
+    )
+    torch.ops.v41decode.qk6(q, keys, scores)
+    probs = _attention_probs(scores, unused, sink, 512**-0.5)
+    torch.ops.v41decode.pv6(probs, keys, result)
+    if torch.cuda.is_current_stream_capturing():
+        _tile_logger.info_once("V4.1 graph captured TILE_KV6", scope="process")
+
+
 def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
     """attend_gathered_keys for gathers that already zero unused keys."""
     n, heads, width = scores.shape
@@ -1228,18 +1313,7 @@ def _attend_fused(q, keys, unused, scale, attn_sink, output, scores):
             torch.ops.k2attn.qk(q, keys, scores, 1014, 0)
     else:
         torch.bmm(q, keys.transpose(1, 2), out=scores, out_dtype=torch.float32)
-    probs = torch.empty(n, heads, width, dtype=torch.float16, device=q.device)
-    _sink_softmax[(n * heads,)](
-        scores,
-        unused,
-        attn_sink,
-        probs,
-        scale,
-        HEADS=heads,
-        WIDTH=width,
-        BLOCK=triton.next_power_of_2(width),
-        num_warps=4,
-    )
+    probs = _attention_probs(scores, unused, attn_sink, scale)
     if _attn_chain and _PV_DECODE and n <= 6:
         from vllm.model_executor.kernels import v41k23
 
@@ -1336,6 +1410,30 @@ def attend_paged_latents(
             window_values,
         )
     result = torch.empty_like(q)
+    if (
+        _TILE_KV6
+        and q.shape == (6, 16, 512)
+        and tokens_per_pass >= 6
+        and ring
+        and window == 128
+        and count == 512
+        and packed is not None
+        and packed[0].direct_decode
+    ):
+        store, source = packed
+        if _KEYS_SHARE:
+            keys, unused, grid = _keys_share.plan(
+                store, topk, 6, width, window, layout=_keys_share.Layout.TILE16
+            )
+        else:
+            keys = q.new_empty((6, width, 512))
+            unused = torch.empty((6, width), dtype=torch.bool, device=q.device)
+            grid = width
+        _attend_tiled6(
+            q, window_ring, window_values, positions, valid_tokens, topk,
+            store.hot[source], keys, unused, grid, ratio, attn_sink, result,
+        )
+        return result
     for first in range(0, q.shape[0], tokens_per_pass):
         last = min(first + tokens_per_pass, q.shape[0])
         n, heads = last - first, q.shape[1]

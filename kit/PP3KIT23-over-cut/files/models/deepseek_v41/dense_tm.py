@@ -314,6 +314,11 @@ class SmallM:
             )
             return views
         if self.dense6 and x.shape[0] == 6 and out is None:
+            if self.role == "qkv" and envs.VLLM_V41_RETRY_QKV6:
+                from vllm.model_executor.kernels.v41retry_bind import qkv6
+
+                qkv6(x.contiguous(), self.codes, self.scale, views)
+                return views
             op = (
                 torch.ops.v41tiles.dense6_xor
                 if self.dense6_xor

@@ -58,7 +58,7 @@ from vllm.model_executor.models.utils import (
     PPMissingLayer,
     maybe_prefix,
 )
-from vllm.models.deepseek_v41 import dense_tm
+from vllm.models.deepseek_v41 import dense_tm, prompt_cache
 from vllm.models.deepseek_v41.activations import swiglu
 from vllm.forward_context import get_forward_context
 from vllm.platforms import current_platform
@@ -80,6 +80,7 @@ from .attention_ops import (
     select_compressed_positions,
     select_packed_positions,
 )
+from . import prepare_side
 from .attn_fuse import FUSE_ATTN_POST, FUSE_ATTN_PREP, attn_post, attn_prep
 from .cache import V41LatentCache
 from .contract import (
@@ -104,6 +105,25 @@ from vllm.logger import init_logger
 
 logger = init_logger(__name__)
 
+_PUSH_HC6 = envs.VLLM_V41_PUSH_HC6
+# Snapshot the settings of this worker at graph capture. The prompt controls
+# apply outside the six-row graph. Dispatch markers identify eligible layers.
+_K23_GRAPH_SETTINGS = " ".join(
+    f"{name}=1"
+    for name in (
+        "VLLM_V41_ENGRAM_DMA",
+        "VLLM_V41_ENGRAM_UNPACK",
+        "VLLM_V41_EXPERT_W2_K80",
+        "VLLM_V41_INDEX_ROWS",
+        "VLLM_V41_PREP_SIDE6",
+        "VLLM_V41_SCORE_PUSH6",
+        "VLLM_V41_TILE_KV6",
+        "VLLM_V41_PUSH_HC6",
+        "VLLM_V41_RETRY_QKV6",
+        "VLLM_V41_RETRY_GATE6",
+    )
+    if getattr(envs, name)
+)
 _HC_ROWS = envs.VLLM_V41_HC_ROWS
 _GATE_ROWS = envs.VLLM_V41_GATE_ROWS
 _QKV_ROWS = envs.VLLM_V41_QKV_ROWS
@@ -623,6 +643,9 @@ def _join_expert_writebacks():
 
 class _SharedAttention:
     def __init__(self):
+        self.prep_stream = (
+            torch.cuda.Stream() if envs.VLLM_V41_PREP_SIDE6 else None
+        )
         self.layers = {}
         self.topk = None
         # Padding-token mask of the current forward (same for every layer).
@@ -770,9 +793,7 @@ class V41Attention(nn.Module):
             loaded[self.rank * self.heads : (self.rank + 1) * self.heads]
         )
 
-    def forward(self, x, positions, table):
-        tokens = x.shape[0]
-        _tmark("a.proj", tokens)
+    def _window_projection(self, x):
         pair = dense_tm.fused(self.wq_a, x)
         if pair is not None:
             q_low, kv_low = pair
@@ -780,19 +801,55 @@ class V41Attention(nn.Module):
             q_low, kv_low = _attention_projections(x, self.wq_a, self.wkv)
         else:
             q_low, kv_low = self.wq_a(x), self.wkv(x)
-        qr = self.q_norm(q_low)
-        if FUSE_ATTN_PREP:
-            query, window = self._prep_fused(tokens, qr, kv_low, positions, table)
-        else:
-            query = apply_rope(
-                self.wq_b(qr).view(tokens, self.heads, 512), positions, table
-            )
-            window = attention_qdq(apply_rope(self.kv_norm(kv_low), positions, table))
-        if FUSE_ATTN_POST:
-            ring_values = None
+        return self.q_norm(q_low), kv_low
+
+    def _write_window(self, window, positions, valid, metadata):
+        insert_latents(
+            self.window_cache.kv_cache,
+            window,
+            positions,
+            valid,
+            metadata.block_table,
+            block_size=metadata.block_size,
+        )
+
+    def forward(self, x, positions, table, *, local_wo: bool = False):
+        tokens = x.shape[0]
+        _tmark("a.proj", tokens)
         metadata = (
             self.shared.metadata if self.ring_window else self.window_cache.metadata()
         )
+        pending = None
+        if (
+            self.shared.prep_stream is not None
+            and tokens == 6
+            and self.ratio
+            # Without compression the two index projections alone
+            # do not pay for a second stream on the V100.
+            and hasattr(self, "compressor")
+            and hasattr(self, "indexer")
+            and self.shared.store is not None
+            and metadata is not None
+            and FUSE_ATTN_PREP
+            and torch.cuda.is_current_stream_capturing()
+        ):
+            pending = prepare_side.launch(
+                self.shared.prep_stream,
+                lambda: self._window_projection(x),
+                lambda q, k: self._prep_fused(tokens, q, k, positions, table),
+            )
+            qr, query, window = pending.normalized, pending.query, pending.window
+        else:
+            qr, kv_low = self._window_projection(x)
+            if FUSE_ATTN_PREP:
+                query, window = self._prep_fused(tokens, qr, kv_low, positions, table)
+            else:
+                query = apply_rope(
+                    self.wq_b(qr).view(tokens, self.heads, 512), positions, table
+                )
+                window = attention_qdq(apply_rope(self.kv_norm(kv_low), positions, table))
+        if FUSE_ATTN_POST:
+            ring_values = None
         if metadata is None:
             # Profile computes the dense paths but has no allocated KV pages.
             if hasattr(self, "compressor"):
@@ -810,14 +867,8 @@ class V41Attention(nn.Module):
                     window_values=window,
                 )
             else:
-                insert_latents(
-                    self.window_cache.kv_cache,
-                    window,
-                    positions,
-                    valid,
-                    metadata.block_table,
-                    block_size=metadata.block_size,
-                )
+                if pending is None:
+                    self._write_window(window, positions, valid, metadata)
                 arguments = dict(window_block=metadata.block_size)
             if self.ratio:
                 # None on a stage that mirrors this layer's KV source: the
@@ -872,6 +923,8 @@ class V41Attention(nn.Module):
                     )
                 if hasattr(self, "indexer"):
                     _tmark("a.indexer", tokens)
+                    if pending is not None:
+                        pending.wait_for_index()
                     self.shared.topk = self.indexer(
                         x,
                         qr,
@@ -904,6 +957,11 @@ class V41Attention(nn.Module):
                         ratio=self.ratio,
                         topk=self.shared.topk,
                     )
+            if pending is not None:
+                pending.wait_for_attention()
+                logger.info_once("V4.1 graph captured PREP_SIDE6", scope="process")
+                if not self.ring_window:
+                    self._write_window(window, positions, valid, metadata)
             _tmark("a.attend", tokens)
             output = attend_paged_latents(
                 query,
@@ -930,11 +988,13 @@ class V41Attention(nn.Module):
                 reuse_attention_output(output, positions, table, self.groups)
             )
         if FUSE_ATTN_POST:
-            return self._post_fused(output, positions, table, ring_values)
+            return self._post_fused(
+                output, positions, table, ring_values, local_wo=local_wo
+            )
         output = apply_rope(output, positions, table, inverse=True)
-        return self.project_output(output)
+        return self.project_output(output, local_wo=local_wo)
 
-    def project_output(self, output):
+    def project_output(self, output, *, local_wo: bool = False):
         tokens = output.shape[0]
         output = attention_qdq(output.reshape(tokens, self.groups, 4096))
         # Each O group needs only its own 1024 rows. Grouped kernels read
@@ -956,6 +1016,8 @@ class V41Attention(nn.Module):
                 ],
                 dim=-1,
             )
+        if local_wo:
+            return self._local_wo_b(projected)
         return self.wo_b(projected)
 
     def _prep_fused(self, tokens, qr, kv_low, positions, table):
@@ -970,7 +1032,9 @@ class V41Attention(nn.Module):
         window = attention_qdq(apply_rope(self.kv_norm(kv_low), positions, table))
         return query, window
 
-    def _post_fused(self, output, positions, table, ring_values):
+    def _post_fused(
+        self, output, positions, table, ring_values, *, local_wo: bool = False
+    ):
         # VLLM_V41_FUSE_ATTN_POST: the deferred window ring insert, the inverse
         # RoPE and project_output's QDQ in one launch, then its projections.
         values, valid = ring_values if ring_values is not None else (None, None)
@@ -979,13 +1043,13 @@ class V41Attention(nn.Module):
             output, positions, table, self.groups, ring, values, valid
         )
         if quantized is not None:
-            return self._project_quantized(quantized)
+            return self._project_quantized(quantized, local_wo=local_wo)
         if ring_values is not None:
             insert_window_ring(self.window_ring, values, positions, valid)
         output = apply_rope(output, positions, table, inverse=True)
-        return self.project_output(output)
+        return self.project_output(output, local_wo=local_wo)
 
-    def _project_quantized(self, output):
+    def _project_quantized(self, output, *, local_wo: bool = False):
         # project_output after its attention_qdq. A copy: project_output stays
         # as it was for the knob-off path and V41DraftAttention.
         projected = dense_tm.grouped_wo_a(
@@ -1004,7 +1068,25 @@ class V41Attention(nn.Module):
                 ],
                 dim=-1,
             )
+        if local_wo:
+            return self._local_wo_b(projected)
         return self.wo_b(projected)
+
+    def _local_wo_b(self, projected: torch.Tensor) -> torch.Tensor:
+        # RowParallelLinear's bias-free local multiply on this exact branch.
+        # The immediately following transition owns its four-rank sum.
+        from vllm.model_executor.layers.linear import _maybe_sm70_dense_forward
+
+        layer = self.wo_b
+        if not (
+            layer.input_is_parallel and layer.bias is None and layer.tp_size == 4
+            and layer.reduce_results and not layer.return_bias and len(projected) == 6
+        ):
+            raise ValueError("PUSH_HC6 needs the six-row local V4.1 output projection")
+        local = _maybe_sm70_dense_forward(layer, projected, None)
+        if local is None:
+            local = layer.quant_method.apply(layer, projected, None)
+        return local
 
 
 class V41Block(nn.Module):
@@ -1303,6 +1385,14 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         anchor = self.layers[self.start_layer].attn
         metadata = anchor.window_cache.metadata()
         anchor.shared.metadata = metadata
+        if (
+            prompt_cache.ENABLED
+            and metadata is not None
+            and tokens in (4092, 4096)
+            and self._v41_skip_layer is None
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            prompt_cache.borrow(self._v41_shared.store)
         valid = metadata.slot_mapping[:tokens] >= 0 if metadata is not None else None
         anchor.shared.valid = valid
         anchor.shared.export = None
@@ -1658,7 +1748,23 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         start, end = self.start_layer, self.end_layer
         skip = getattr(self, "_v41_skip_layer", None)
         rows = None
+        if (
+            _K23_GRAPH_SETTINGS and hidden.shape[0] == 6 and skip is None
+            and torch.cuda.is_current_stream_capturing()
+        ):
+            logger.info_once(
+                "V4.1 graph settings K23 %s", _K23_GRAPH_SETTINGS, scope="process"
+            )
         transition = hc_transition
+        push = None
+        if (
+            _PUSH_HC6 and hidden.shape[0] == 6 and skip is None
+            and torch.cuda.is_current_stream_capturing()
+        ):
+            from vllm.model_executor.kernels.v41_push_hc6 import owner
+
+            push = owner()
+            transition = push.transition
         if _HC_ROWS and metadata is not None and skip is None:
             rows = _PrefillRows.for_stage(start, end, hidden.shape[0])
             if rows is not None and any(
@@ -1687,7 +1793,10 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             else:
                 inputs, attn_mix = state
             table = self.compressed_rope if layer.attn.ratio else self.window_rope
-            y = layer.attn(inputs, positions, table)
+            if push is not None:
+                y = layer.attn(inputs, positions, table, local_wo=True)
+            else:
+                y = layer.attn(inputs, positions, table)
             if skip is not None and i == skip:
                 # The last KV source's attention wrote its KV; its FFN and
                 # the layers after it feed only skipped rows.
@@ -1723,7 +1832,13 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                     self._v41_gates = gates
                 publish_prefetch_hints(gates, i, inputs)
             _tmark("ffn(moe+shared)", hidden.shape[0])
-            y = layer.ffn(inputs)
+            if (
+                push is not None and i + 1 < end and not self._stage_boundary(i)
+                and layers[i + 1].engram is None
+            ):
+                y = layer.ffn.experts.forward_partials(inputs, layer.ffn.gate(inputs))
+            else:
+                y = layer.ffn(inputs)
             _tmark("hc_post", hidden.shape[0])
             pre = ffn_mix[0]
             boundary = self._stage_boundary(i)

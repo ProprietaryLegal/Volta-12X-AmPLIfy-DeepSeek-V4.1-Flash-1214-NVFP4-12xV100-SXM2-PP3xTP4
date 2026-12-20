@@ -3,6 +3,27 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-20: seventh release, kit 23 re-cut with twelve more switches; new speed tables
+
+Kit `PP3KIT23-over-cut` was re-cut twice under the same name and the published copy follows it: 92 `MANIFEST` rows, 67
+published. The first re-cut (2026-12-18) keeps the dense query and output expansion weights prepared in FP16 for full
+prompt chunks (`PROMPT_CACHE=2`) and fixes the conversation store's reader for zero-length row files. The second
+(2026-12-20) adds ten exact kernels: Engram reads and the expert down projection of the prompt read, row-sharded index
+scoring, three six-row decode kernels (key tiles, the score exchange, query preparation), the four-card push sum fused
+with the six-row mHC transition (after the `HC_ONE` idea of
+[potatoesndbacon/maya-volta-deepseek](https://github.com/potatoesndbacon/maya-volta-deepseek), MIT, with this engine's
+own sum order), and the six-row gate and QKV projections. None changes rounding; with all twelve on the build repeats
+its seven reference answers token for token and holds eight slots of 524,288 tokens at once under the memory line. New
+sources are under the kit's `lib/`; the switch table is in its [README](kit/PP3KIT23-over-cut/README.md), the serving
+list in [RUNNING.md](RUNNING.md).
+
+The speed tables, the cell page and the chart are re-measured with the same bench (2026-12-20, 185 W a card, the middle
+stage's memory clock at 1,053 MHz): one request writes 207 tok/s on code and 105 on prose at 1K, reads 128K at 8,220
+tok/s with the first token after 15.9 s, and eight requests together are measured for the first time. Against the
+tables of 2026-12-17, cell for cell: writing +5.9 to +8.2 %, reading at 32K and more +8.8 to +11.8 %. Also new: a
+`vllm bench serve` table on the front page. Not judged in this release: eight requests of 8K or 32K released together
+were read one after another.
+
 ## 2026-12-17: sixth release, DeepSeek-V4.1-Flash-1214
 
 The build now serves DeepSeek-V4.1-Flash-1214 (LibertAIDAI's NVFP4 pack of DeepSeek's 1214) on kit
