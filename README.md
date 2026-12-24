@@ -164,6 +164,13 @@ same conditions as above. MEASURED, one run each, no failed request.
 Its output rate divides the output tokens by the whole run, reading included, and its prompts are random tokens, which
 the drafter predicts poorly; the code and prose tables above are the build's writing speed on text.
 
+## Option: a build that reads faster and writes slower
+
+For work that is mostly reading, the same engine can run in five stages instead of three: 13,302 tok/s on a 128K prompt instead of 9,715
+(first token 9.9 s instead of 13.5 s), and 13 to 19 % slower writing. It is experimental: four chats instead of eight, two unexplained
+stops with three chats writing, and the quality of its sampled answers is not established. Figures, profile, switches and start:
+[options/prefill-five-stages](options/prefill-five-stages/README.md).
+
 ## Against four DGX Sparks
 
 The one published four-Spark result for 1214 we could verify: [tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks](https://github.com/tonyd2wild/DeepSeek-V4.1-Flash-TP2-and-TP4-DGX-Sparks)

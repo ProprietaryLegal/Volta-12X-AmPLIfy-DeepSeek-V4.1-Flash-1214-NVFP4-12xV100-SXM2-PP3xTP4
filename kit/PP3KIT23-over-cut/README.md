@@ -167,7 +167,8 @@ admits; then the broken builds, each of which must fail; then the whole server: 
 runs of old and new.
 
 **Code that serves nothing here.** The files also hold switches that this release leaves off, some of them written for other layouts. Nothing about
-their quality or speed is established by this release.
+their quality or speed is established by this release. The one layout with a page of its own is the experimental
+[prefill option](../../options/prefill-five-stages/README.md).
 
 **Three faults cured at the end.** Reading the code after the speed tests turned them up; none had shown itself in a run, but for the slower writing in the third.
 

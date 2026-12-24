@@ -1,0 +1,77 @@
+# The five-stage prefill option: layers 0-7 / 8-13 / 14-27 / 28-35 / 36-39, twenty workers on twelve cards, four chats.
+# <models> and <build> are your own folders. The reserves are start-up checks, per stage, keyed by the stage's first layer.
+model: <models>/gguf/DeepSeek-V4.1-Flash-1214-dense-Q5_K.gguf
+hf-config-path: <models>/base
+tokenizer: <models>/base
+tokenizer-mode: deepseek_v41
+served-model-name: deepseek-v4.1-flash
+host: 127.0.0.1
+port: 18043
+dtype: half
+quantization: gguf
+load-format: gguf
+tensor-parallel-size: 4
+pipeline-parallel-size: 5
+# Twenty workers on twelve cards: the executor must be named (vllm refuses more workers than cards when it chooses).
+distributed-executor-backend: mp
+max-model-len: 524288
+max-num-seqs: 4
+max-num-batched-tokens: 4096
+kv-cache-memory-bytes: 268435456
+gpu-memory-utilization: 0.40
+no-enforce-eager: true
+compilation-config:
+  mode: 0
+  cudagraph_mode: FULL
+  cudagraph_capture_sizes: [1, 2, 3, 4, 5, 6]
+  max_cudagraph_capture_size: 6
+no-async-scheduling: true
+enable-prefix-caching: true
+enable-prompt-tokens-details: true
+enable-chunked-prefill: true
+no-disable-custom-all-reduce: true
+enable-auto-tool-choice: true
+tool-call-parser: deepseek_v41
+reasoning-parser: deepseek_v4
+default-chat-template-kwargs: '{"thinking": true}'
+model-loader-extra-config:
+  engram_path: <models>/engram/DeepSeek-V4.1-Flash-1214-Engram-MXFP4-144.json
+  nvfp4_8r_packs: <models>/packs-packed576
+  nvfp4_8r_tally: <build>/expert-order.npz   # any ranking of the experts: all of them are on the cards, so it only orders records
+  nvfp4_8r_reserve_bytes:
+    0: 2147483648
+    8: 2147483648
+    14: 3865051136
+    28: 2147483648
+    36: 2147483648
+  nvfp4_8r_residency: two_tier
+  nvfp4_8r_prefill_warm: native_staged
+  nvfp4_8r_group_plan: kernel
+  nvfp4_8r_swiglu: kernel
+  nvfp4_8r_prefill_swiglu: kernel
+  nvfp4_8r_prefill_rb: rb4
+speculative-config:
+  method: dspark
+  model: <models>/dspark-v41
+  quantization: fp8
+  num_speculative_tokens: 5
+  draft_load_config:
+    load_format: safetensors
+  enforce_eager: false
+kernel-config:
+  sm70_ring:
+    enabled: false
+  sm70_gguf:
+    expert_storage: original
+    expert_arena: true
+    expert_cache_host_storage: shared_original
+    expert_cache_offload_fraction: 0
+    expert_cache_spare_slots: 0
+    expert_cache_fraction: 0
+    expert_cache_host_slack: 0
+    expert_load_prefetch_banks: 1
+    expert_cache_prefill_tokens: 4096
+    dense_storage: original
+    embedding_storage: original
+    prefill_min_m: 1
+    dequant_workspace_bytes: 33554432

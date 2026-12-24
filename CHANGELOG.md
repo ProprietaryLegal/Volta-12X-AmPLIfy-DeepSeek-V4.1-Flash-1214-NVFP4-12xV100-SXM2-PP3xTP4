@@ -3,6 +3,13 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-24, later: the prefill option
+
+New folder [options/prefill-five-stages](options/prefill-five-stages/README.md): the published engine cut into five stages, with its profile, switches, the small
+library it needs under NVIDIA MPS, its start steps and its bench beside the default build's. It reads prompts of 32K tokens and more 22 to 40 % faster and writes 13 to
+19 % slower. Experimental: it stopped twice with three chats writing, the cause is not known, and the quality of its sampled answers is not
+established. The default build and the kit's files are unchanged.
+
 ## 2026-12-24: eighth release, every kernel and every hand-off gone over again; before and after
 
 Kit `PP3KIT23-over-cut` is re-cut a third time under the same name: 176 `MANIFEST` rows, 117

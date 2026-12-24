@@ -154,6 +154,9 @@ VLLM_V41_WO_A_BATCHED_4K=1
 `<build>/company` is a file of one line, `slices=1 groups=0`; the server does not start without it.
 
 
+**The prefill option** (five stages, four chats, faster reading, slower writing, experimental) uses the same kit with another profile, six changed switches and
+NVIDIA MPS: [options/prefill-five-stages](options/prefill-five-stages/README.md).
+
 What follows is how we run the served build, the fifth release's serving set: kit `PP3KIT11-over-cut` with the twenty
 adopted lines, four slots, 175 W per card and a 1,452 MHz clock ceiling. It comes from
 [docs/OPERATIONS.md](docs/OPERATIONS.md), [engine/README.md](engine/README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

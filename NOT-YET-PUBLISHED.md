@@ -74,6 +74,8 @@ follow in later releases where they can be made public.
   (six new ones, built from `lib/v41dk23/`, `lib/v41lk23/` and `lib/v41pf23/`), and the card tests of the new kernels, which read
   captured inputs of our own server. The bench tool `matrix` that writes the file `tools/speed_tables.py` reads: it carries the
   prompt files' paths. Switches that were built and do not serve are in the kit, marked off.
+- Of the prefill option (`options/prefill-five-stages`): our start, stop and switch-over scripts, which name the host's paths and card addresses. Its page gives
+  their steps.
 - `engine-patches/`: the first kit's change as patches; superseded by the kits under `kit/`.
 - The copied Volta and kernel research: published separately in the research hub,
   [volta-v100-research](https://github.com/ProprietaryLegal/volta-v100-research).

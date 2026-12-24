@@ -6,6 +6,7 @@
 | [speed-1214.md](speed-1214.md) | every speed cell of the 1214 bench, and the same cells before and after the last release, written by `tools/speed_tables.py` |
 | [legacy-1017.md](legacy-1017.md) | the 1017 build's front page as it stood at the fifth release: every release's changes and figures, results, quality benchmarks, served settings, what did not work |
 | [../RUNNING.md](../RUNNING.md) | how the build is run: the engine and the kit, the cards and the model files, the profile and the switches, the two-part start, the stop, a test window and its judges, the CPU checks |
+| [../options/prefill-five-stages/README.md](../options/prefill-five-stages/README.md) | the prefill option: five stages on the same cards and engine, its speed against the default build, what is worse and not settled, profile, switches and start |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | three stages and their cuts, what crosses a boundary, the scheduler's spacing rule, slots, prompt chunks and the two sources of another rounding, memory per stage, the card limit, the kits, serving without checks on the public port |
 | [OPERATIONS.md](OPERATIONS.md) | how the build is installed, started, checked and stopped |
 | [measurements.md](measurements.md) | the parts of the eighth release measured alone, then every measured figure with its window, power limit and conditions; predictions against results; the README's narrative of the fourth release (what worked, what did not, what was in progress), moved here unchanged |
