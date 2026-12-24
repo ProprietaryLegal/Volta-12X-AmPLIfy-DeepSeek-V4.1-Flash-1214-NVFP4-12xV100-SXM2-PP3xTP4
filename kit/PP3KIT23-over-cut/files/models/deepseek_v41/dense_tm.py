@@ -258,6 +258,12 @@ class SmallM:
             (role == "q_b" and envs.VLLM_V41_QB6_XOR)
             or (role == "wo_b" and envs.VLLM_V41_WOB6_XOR)
         )
+        self.slim6 = envs.VLLM_V41_SLIM6 and (self.woa6 or self.dense6)
+        self.slim_shared6 = envs.VLLM_V41_SLIM_EXPERTS6 and self.shared6
+        if self.slim6 or self.slim_shared6:
+            from vllm.model_executor.kernels import v41slim_bind
+
+            v41slim_bind._library()  # a missing or changed library stops the boot
         if self.woa6 or self.dense6 or self.shared6:
             from vllm.model_executor.layers.fused_moe.experts.nvfp4_8r_native import (
                 _load_tiles,
@@ -308,12 +314,29 @@ class SmallM:
         if x.shape[0] > MAX_M:
             return self._rows_xb(x, views)
         if self.shared6 and x.shape[0] == 6 and out is None:
+            if self.slim_shared6:
+                from vllm.model_executor.kernels import v41slim_bind
+
+                v41slim_bind.shared6(
+                    x.contiguous(), self.codes, self.high, self.scale, views
+                )
+                return views
             torch.ops.v41tiles.shared6(
                 x.contiguous(), self.codes, self.high, self.scale, views,
                 self.workspace, self.counters,
             )
             return views
         if self.dense6 and x.shape[0] == 6 and out is None:
+            if self.slim6:
+                from vllm.model_executor.kernels import v41slim_bind
+
+                if self.role == "qkv":
+                    v41slim_bind.qkv6(x.contiguous(), self.codes, self.scale, views)
+                else:
+                    v41slim_bind.dense6(
+                        x.contiguous(), self.codes, self.high, self.scale, views
+                    )
+                return views
             if self.role == "qkv" and envs.VLLM_V41_RETRY_QKV6:
                 from vllm.model_executor.kernels.v41retry_bind import qkv6
 
@@ -604,7 +627,10 @@ def grouped_wo_a(wo_a, output: torch.Tensor, *, target_prefill: bool = False):
         width = merged.widths[0]
         result = output.new_empty((output.shape[0], width * len(merged.widths)))
         if merged.woa6 and rows == 6:
-            torch.ops.v41tiles.woa6(
+            woa6 = torch.ops.v41tiles.woa6
+            if merged.slim6:
+                from vllm.model_executor.kernels.v41slim_bind import woa6
+            woa6(
                 output.reshape(6, 8192).contiguous(),
                 merged.codes, merged.high, merged.scale, result,
             )

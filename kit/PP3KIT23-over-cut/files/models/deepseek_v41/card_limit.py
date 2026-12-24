@@ -27,13 +27,19 @@ it happens at a chosen figure below the card instead of wherever a native
 allocation outside the allocator would have failed. A worker whose reserved
 memory already exceeds its limit at the end of warm-up refuses to start.
 
+Two workers on one card (contract.Seat.shared): the driver's figure holds both.
+Every worker waits until all have ended their warm-up, and the MiB left under
+the limit are divided by the seats' shares, so that both together stay under it.
+
 Pure functions here; ``apply`` is the one place that touches the device.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
 
 KNOB = "VLLM_V41_CARD_LIMIT_MIB"
 MIB = 1 << 20
@@ -61,7 +67,7 @@ class Measured:
 class Limited:
     card: CardMemory
     limit: int  # the card's used memory may reach this
-    allocator_limit: int  # limit - outside
+    allocator_limit: int  # reserved + this worker's share of (limit - used)
 
     @property
     def fraction(self) -> float:
@@ -95,14 +101,16 @@ def card_memory(total_bytes: int, free_bytes: int, reserved_bytes: int) -> CardM
     return card
 
 
-def plan(card: CardMemory, limit: int | None) -> Measured | Limited:
+def plan(
+    card: CardMemory, limit: int | None, share: Fraction = Fraction(1)
+) -> Measured | Limited:
     if limit is None:
         return Measured(card)
     if limit > card.total:
         raise ValueError(
             f"{KNOB}={limit}: above the card's {card.total} MiB; unset it for no limit"
         )
-    allocator_limit = limit - card.outside
+    allocator_limit = card.reserved + int((limit - card.used) * share)
     if allocator_limit <= card.reserved:
         raise RuntimeError(
             f"{KNOB}={limit}: at the end of warm-up the card already holds "
@@ -128,19 +136,41 @@ def line(rank: str, result: Measured | Limited) -> str:
     )
 
 
-def apply(device, rank: str) -> Measured | Limited:
-    """End of warm-up on one worker: measure, log, and set the limit if asked."""
+def apply_checks(share: Fraction, wait_for_all: Callable[[], None] | None) -> None:
+    if share < 1 and wait_for_all is None:
+        raise ValueError(f"{KNOB}: a shared card needs a barrier over all workers")
+
+
+def apply(
+    device,
+    rank: str,
+    share: Fraction = Fraction(1),
+    wait_for_all: Callable[[], None] | None = None,
+) -> Measured | Limited:
+    """End of warm-up on one worker: measure, log, and set the limit if asked.
+
+    On a shared card ``wait_for_all`` returns when every worker is here; none
+    leaves before all have measured."""
     import torch
 
     from vllm.logger import init_logger
 
+    apply_checks(share, wait_for_all)
     torch.cuda.synchronize(device)
+    if wait_for_all is not None:
+        wait_for_all()
     free, total = torch.cuda.mem_get_info(device)
     result = plan(
         card_memory(total, free, torch.cuda.memory_reserved(device)),
         parse(os.environ.get(KNOB, "")),
+        share,
     )
+    if wait_for_all is not None:
+        wait_for_all()
     if isinstance(result, Limited):
         torch.cuda.set_per_process_memory_fraction(result.fraction, device)
-    init_logger(__name__).info(line(rank, result))
+    text = line(rank, result)
+    if share < 1:
+        text += f"; the card is shared, {share} of what is left is this worker's"
+    init_logger(__name__).info(text)
     return result

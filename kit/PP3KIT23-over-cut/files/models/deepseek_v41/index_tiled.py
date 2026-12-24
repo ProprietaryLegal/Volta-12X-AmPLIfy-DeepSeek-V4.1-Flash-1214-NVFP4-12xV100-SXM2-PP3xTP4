@@ -212,6 +212,28 @@ def push6(
     return bank.result6[:, : keys.shape[0]]
 
 
+def own6(
+    bank: V41IndexBank,
+    q: torch.Tensor,
+    w: torch.Tensor,
+    keys: torch.Tensor,
+    positions: torch.Tensor,
+    valid: torch.Tensor,
+    ratio: int,
+) -> torch.Tensor:
+    """VLLM_V41_INDEX_OWN6: push6 and the choice of the best 512 places, each card a quarter of the places. [6, 512]."""
+    from vllm.model_executor.kernels.v41index_bind import TOP, search6
+
+    if bank.own6 is None:
+        raise RuntimeError("VLLM_V41_INDEX_OWN6: this store has no mailbox")
+    out = torch.empty(6, TOP, dtype=torch.int32, device=q.device)
+    search6(
+        bank.own6, bank.rank, bank.width, q.reshape(48, 128).contiguous(), w.reshape(48).contiguous(),
+        keys, positions.long(), valid, ratio, _tc_counters(out, q.shape[1]), out,
+    )  # fmt: skip
+    return out
+
+
 def _tc_scores(out, q, w, keys, positions, heads, ratio) -> None:
     counters = _tc_counters(out, heads)
     if (

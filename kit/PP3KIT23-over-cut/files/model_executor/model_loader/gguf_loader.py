@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import os
 from collections.abc import Callable, Generator
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, cast
 
 import gguf
@@ -123,6 +124,7 @@ class GGUFModelLoader(BaseModelLoader):
             nvfp4_8r_native,
             nvfp4_8r_tiers,
         )
+        from vllm.model_executor.layers.fused_moe.experts.pack_ahead import PackAhead
         from vllm.model_executor.layers.fused_moe.layer import FusedMoE
         from vllm.model_executor.layers.quantization.gguf_moe import (
             GGUFNativeMoEMethod,
@@ -162,19 +164,30 @@ class GGUFModelLoader(BaseModelLoader):
             record_two_tier_digest(plan),  # VLLM_V41_STORE fingerprint
         )
         cold_total = 0
-        for layer_id, module in sorted(layers.items()):
-            hot, cold = plan.residency[layer_id]
-            module.quant_method.native_moe = nvfp4_8r_native.build_layer(
-                cfg,
-                layer_id,
-                module.tp_rank,
-                nvfp4_8r_native.two_tier_array(hot, cold),
-                None,
-                device,
-                max_tokens=6,
-                stage_prefill=None,
-            )
-            cold_total += len(cold)
+        reader = nullcontext()
+        if envs.VLLM_V41_LOAD_AHEAD:
+            if cfg.packed is None:
+                raise ValueError("VLLM_V41_LOAD_AHEAD=1 requires the packed576 expert files (VLLM_V41_EXPERT_PACKED576=1)")
+            reader = PackAhead(cfg.packed, sorted(layers), next(iter(layers.values())).tp_rank)
+        with reader as ahead:
+            for layer_id, module in sorted(layers.items()):
+                hot, cold = plan.residency[layer_id]
+                module.quant_method.native_moe = nvfp4_8r_native.build_layer(
+                    cfg,
+                    layer_id,
+                    module.tp_rank,
+                    nvfp4_8r_native.two_tier_array(hot, cold),
+                    None,
+                    device,
+                    max_tokens=6,
+                    stage_prefill=None,
+                    ahead=ahead,
+                )
+                cold_total += len(cold)
+                if envs.VLLM_V41_LOAD_AHEAD:
+                    # Else the next layer's sets are cut out of this layer's upload buffers, and what is left of each
+                    # buffer stays on the card for good: about 430 MiB a card (allocator model).
+                    torch.cuda.empty_cache()
         torch.cuda.synchronize(device)
         logger.info(
             "nvfp4_8r: TP rank %d layers %d-%d free %.2f GiB reserve %.2f GiB "

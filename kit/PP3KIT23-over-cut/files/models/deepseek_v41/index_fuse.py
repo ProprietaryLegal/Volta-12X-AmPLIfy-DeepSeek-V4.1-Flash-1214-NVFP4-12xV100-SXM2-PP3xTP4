@@ -47,10 +47,14 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 
 from vllm import envs
+
+if TYPE_CHECKING:
+    from vllm.model_executor.kernels.v41_index_push import IndexPush
 
 KNOB = "VLLM_V41_INDEX_FUSE"
 LIB_KNOB = "VLLM_V41_INDEX_FUSE_LIB"
@@ -178,12 +182,31 @@ def _row_topk(
     comm = get_tp_group().device_communicator.pynccl_comm
     if comm is None or comm.disabled or comm.world_size != 4:
         raise RuntimeError("VLLM_V41_INDEX_ROWS requires the TP4 PyNCCL communicator")
-    count = scores.shape[0] // 4
+    count = out.shape[0] // 4
     owned = slice(comm.rank * count, (comm.rank + 1) * count)
     # NCCL in-place gather. Keep every FP16 reduction and tie rule unchanged.
     local = out[owned]
-    index_topk(local, scores[owned], positions[owned], valid[owned], ratio, top_k)
+    if scores.shape[0] != count:  # all rows; VLLM_V41_INDEX_PUSH hands over this card's only
+        scores = scores[owned]
+    index_topk(local, scores, positions[owned], valid[owned], ratio, top_k)
     comm.all_gather(out, local)
+
+
+def _today_scores(
+    q: torch.Tensor,
+    weights: torch.Tensor,
+    keys: torch.Tensor,
+    live: int,
+    all_reduce: Callable,
+    tile: int,
+    scorer: Callable,
+) -> torch.Tensor:
+    """A block's finished scores by the loop below, for VLLM_V41_INDEX_PUSH=check."""
+    partial = torch.empty(
+        q.shape[0], keys.shape[0], dtype=torch.float16, device=q.device
+    )
+    scorer(partial, q, weights, keys, live)
+    return torch.cat([all_reduce(t) for t in partial.split(tile)])
 
 
 def select(
@@ -203,12 +226,14 @@ def select(
     index_topk: Callable,
     side: Callable | None = None,
     join: Callable | None = None,
+    push: IndexPush | None = None,
 ) -> torch.Tensor:
     """Top-k index rows of select_compressed_positions (fused-top-k branch).
 
     keys: fp16 [K, 128] with K >= top_k (rows >= live unset); tile: today's
     all-reduce tile; scorer(out, q, w, keys, live) writes the per-rank head
-    sums; side(tensor) -> context manager and join() for the L4 overlap.
+    sums; side(tensor) -> context manager and join() for the L4 overlap;
+    push: VLLM_V41_INDEX_PUSH, or None.
     """
     tokens, heads = q.shape[0], q.shape[1]
     width = keys.shape[0]
@@ -244,8 +269,43 @@ def select(
             tile,
             rows,
         )
-    for first in range(0, tokens, rows):
+    done = 0
+    if push is not None and push.long is not None and side is None:
+        if push.long.takes(tokens, width, tile, ratio, top_k):
+            done = push.long.select(
+                result, q, weights, keys, live, positions, valid_tokens, ratio,
+                block=rows, index_topk=index_topk,
+                today=lambda a, b: _today_scores(
+                    q[a:b], weights[a:b], keys, live, all_reduce, tile, scorer
+                ),
+            )
+    for first in range(done, tokens, rows):
         last = min(first + rows, tokens)
+        if (
+            push is not None
+            and _share_rows(last - first, width, ratio, top_k)
+            and push.takes(last - first, width, tile)
+        ):
+            mine = push.own_scores(
+                q[first:last], weights[first:last], keys, live, tile
+            )
+            if push.check:
+                push.compare(
+                    mine,
+                    lambda a=first, b=last: _today_scores(
+                        q[a:b], weights[a:b], keys, live, all_reduce, tile, scorer
+                    ),
+                )
+            _row_topk(
+                index_topk,
+                result[first:last],
+                mine,
+                positions[first:last],
+                valid_tokens[first:last],
+                ratio,
+                top_k,
+            )
+            continue
         partial = torch.empty(last - first, width, dtype=torch.float16, device=q.device)
         scorer(partial, q[first:last], weights[first:last], keys, live)
         with side(partial) if side is not None else contextlib.nullcontext():

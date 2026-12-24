@@ -1,6 +1,6 @@
 # Not yet published
 
-The releases so far (the fifth on 2026-11-24) leave out the files below. Each names the host's layout, private working
+The releases so far (the eighth on 2026-12-24) leave out the files below. Each names the host's layout, private working
 records or figures that are not ours to publish, and cleaning it properly takes more than a release allowed. They will
 follow in later releases where they can be made public.
 
@@ -70,6 +70,10 @@ follow in later releases where they can be made public.
   converter (`tools/convert_v41dq4.py`, `tools/v41dq4_format.py`; closed on the bench card), the group-wave expert
   prefill port, the tensor-core prompt index scorer, the batched prompt top-k, the speculative tree's counter, and the
   first mHC kernels that failed the keep line. Their figures are in [docs/legacy-1017.md](docs/legacy-1017.md) and `docs/measurements.md`.
+- Of kit 23 since its third re-cut: the store modules above in their new form, the compiled libraries and their `.sha256` pins
+  (six new ones, built from `lib/v41dk23/`, `lib/v41lk23/` and `lib/v41pf23/`), and the card tests of the new kernels, which read
+  captured inputs of our own server. The bench tool `matrix` that writes the file `tools/speed_tables.py` reads: it carries the
+  prompt files' paths. Switches that were built and do not serve are in the kit, marked off.
 - `engine-patches/`: the first kit's change as patches; superseded by the kits under `kit/`.
 - The copied Volta and kernel research: published separately in the research hub,
   [volta-v100-research](https://github.com/ProprietaryLegal/volta-v100-research).

@@ -9,6 +9,37 @@ Labels: **MEASURED** = a log or probe on this hardware. **ARITHMETIC** = compute
 **PREDICTED** = written in the plan before the window, shown beside the result. Nothing on this page is an
 estimate unless it says so.
 
+## The parts of the eighth release, each alone on the cards (2026-12-23)
+
+MEASURED on V100s at 185 W, DeepSeek-V4.1-Flash-1214. A part's own time is not the server's gain: the whole server's figures are
+in [speed-1214.md](speed-1214.md), and `ATTEND6` shows that the two can point in opposite directions. Every "after" gave the same bytes as its "before", but the drafter's row, whose guesses may differ and
+whose text does not.
+
+| Part (switch) | Before | After | Cards and memory clock |
+|---|---:|---:|---|
+| Drafter context, 893 prompt rows (`DRAFT_CONTEXT_ROWS`) | 57.23 ms | 6.90 ms | four, 877.5 MHz |
+| The same, 4,092 rows | 255.00 ms | 6.91 ms | four, 877.5 MHz |
+| Four-card sum of 4,092 rows (`ROWS_EXCHANGE`) | 0.64 / 0.62 / 0.62 ms | 0.40 / 0.38 / 0.39 ms | three boards, 877.5 / 1,053 / 1,053 MHz |
+| Six-row hand-off there and back, one PCIe switch (`PP_HOP6`) | 255.0 us | 118.8 us | a rail at full clock |
+| The same through host memory | 354.3 us | 245.8 us | a rail at full clock |
+| 84 MB a rail, one PCIe switch, alone (`PP_BULK`) | 13.9 to 14.1 ms | 12.9 to 13.0 ms | at the sender |
+| Work the receiving card loses to it, beside about 90 ms of other kernels | 10.2 to 12.6 ms | 0.4 to 0.9 ms | |
+| Work the receiving card loses, through host memory | 39 to 43 ms | 0.5 to 1.2 ms | the copy alone takes 40 to 49 ms, as before |
+| From the experts to the next half of a layer, six rows (`SETTLE6`) | 21.0 us | 15.5 us | four, 1,053 MHz |
+| A layer's attention, six rows, in one launch (`ATTEND6`) | 21.4 us | 24.6 us | slower alone on the cards; inside a whole layer on one card 41 to 42 us before, 35.3 after |
+| The same in the whole server, a decode round, prose, off / on / on / off | 18.550, 18.436 ms | 18.044, 17.916 ms | twelve; 2.7 and 2.8 % shorter, every answer the same |
+| The same, legal text | 18.875, 18.855 ms | 18.336, 18.295 ms | twelve; 2.9 and 3.0 % shorter |
+| A whole six-row layer replayed, dense projections in small programs (`SLIM6`), two laps | 274.1, 278.0 us | 254.3, 254.7 us | one, 1,053 MHz |
+| The same with the experts' multiplies too (`SLIM_EXPERTS6`), another run | 271.6, 273.9 us | 263.8, 263.6 us | one, 1,053 MHz; before = with `SLIM6` |
+| Rotation of a layer's queries, 4,092 rows at 128K (`STEP_ROPE`) | 718 us | 106 us | one, 1,053 MHz |
+| Rotation of a layer's output, the same | 652 us | 157 us | one, 1,053 MHz |
+| Norms of a layer, 4,092 rows (`NORM_ROWS`) | 442 us | 219 us | one, 1,053 MHz |
+| Experts' sum of a layer (`FFN_SUM`) | 605 us | 368 us | one, 1,053 MHz |
+| Index selection, 131,070 keys, one call (`INDEX_PUSH`) | 50.0 ms | 36.3 ms | four, 877.5 MHz |
+
+Writing into host memory, four cards behind one PCIe 4.0 x16 switch: 6.6 GB/s for one card, 6.2 for four together; reading 6.6
+and 26.5. The cause of the slow writes is not proven.
+
 ## Conditions
 
 | Item | Value | Source |
@@ -1284,7 +1315,7 @@ gave 242.6 tok/s (an independent review's reading). At 200 W the prompt read ros
   and an identical answer, 0 waits over 2,976 saves.
 - **The cause of a second rounding, found by reading and proven on one card in 25 seconds.** The dense multiply
   library picks its split count from a chunk's row count; a probe with no model confirmed it at all sixteen row counts
-  a CPU model had predicted ([docs/measurements.md](docs/measurements.md), the split-count probe).
+  a CPU model had predicted (below on this page, the split-count probe).
 - **Serving without checking on the public port.** The full checks run on a test port and write a record; the
   serving boot sends no request and needs a matching record. A move or a return takes about 3 minutes without a server.
 - **200 W.** The prompt read rose from 3,284 to 3,733 tok/s; decode moved by under 2 % (one run). 200 W tripped the

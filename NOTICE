@@ -9,11 +9,14 @@ Third-party material in this tree:
   builds (1Cat-vLLM #1277 with the patch series of Volta sPLIt and the native expert path of Volta Max uPLIft). One
   file, models/deepseek_v41/card_limit.py, is new and is ours. Comment lines that named a private working repository
   were reworded in the published copies; each MANIFEST says so.
+- kit/PP3KIT23-over-cut/lib/: SM70 kernels of this build. v41tiles/, v41pfw2/, v41dk23/ (experts.cu, fp4.cuh) and v41slim/ (slim_experts.cu, fp4.cuh) adapt the
+  engine's grouped SM70 MoE and QPN code, derived from dnv2003/v100-skinny (MIT; the notice is in each folder as
+  LICENSE.v100-skinny). The other sources are ours or follow the engine's Apache-2.0 code, as their headers say.
 - tools/tm_dispatch_emulation.py: a Python re-implementation of the dispatch cost model of the TurboMind GEMM
   (lmdeploy, "Copyright (c) OpenMMLab"), as carried in the engine's csrc/sm70_turbomind/lmdeploy/ tree. No TurboMind
   source is copied into this repository.
 - The routed experts are served through 1Cat-vLLM's sm70_skinny QPN MoE backend (#742), whose kernels come from
-  dnv2003/v100-skinny (MIT; LICENSES/MIT-v100-skinny.txt); no v100-skinny source is copied here.
+  dnv2003/v100-skinny (MIT; LICENSES/MIT-v100-skinny.txt).
 - tests/data/: single log lines of this build's own boots, of one boot of the eight-card build and of the
   conversation store's CPU runs, used as test fixtures. They hold no prompt and no generated text.
 

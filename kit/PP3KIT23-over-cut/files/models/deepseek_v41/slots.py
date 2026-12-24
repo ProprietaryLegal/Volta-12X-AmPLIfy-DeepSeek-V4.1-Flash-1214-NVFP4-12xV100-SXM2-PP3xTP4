@@ -229,6 +229,14 @@ class V41Slots:
             raise RuntimeError(f"V4.1 slots: slot {slot} has no ring snapshot")
         return host
 
+    def rings_on_host(self, slot: int) -> torch.Tensor:
+        """VLLM_V41_STORE_MARKS: the slot's rings as they stand now, copied to
+        host memory of their own (the slot's snapshot is not touched)."""
+        rings = self.rings(slot)
+        host = torch.empty((len(rings), *rings[0].shape), dtype=rings[0].dtype)
+        copy_rings_to_host(rings, host)
+        return host
+
     def restore_rings(self, slot: int) -> None:
         """Copy the slot's last snapshot back into its rings."""
         host = self._ring_host[slot]

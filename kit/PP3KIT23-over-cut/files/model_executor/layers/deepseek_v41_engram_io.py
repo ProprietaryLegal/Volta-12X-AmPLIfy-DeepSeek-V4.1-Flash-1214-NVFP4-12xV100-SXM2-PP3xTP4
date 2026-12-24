@@ -20,6 +20,7 @@ from vllm.utils.shared_host import SharedHostArena
 
 from .quantization.gguf_expert_cache import _native
 from .quantization.gguf_shared_protocol import _fail_if, wait_shared_sequence
+from .v41_engram_reader import PATIENT, EngramTable, QuickEngramReader, ReaderWatch
 
 
 @dataclass(frozen=True)
@@ -81,13 +82,19 @@ def _fingerprint(specs, maximum):
 
 
 class SharedEngramOwner:
-    def __init__(self, specs, max_tokens=2048, timeout_ns=60_000_000_000):
+    def __init__(
+        self, specs, max_tokens=2048, timeout_ns=60_000_000_000, for_chunks=False
+    ):
+        """``for_chunks``: a second reader beside the rounds' one, for prompt
+        chunks that wait between two of their layers (VLLM_V41_READ_SLICES)."""
+        if for_chunks and not envs.VLLM_V41_ENGRAM_QUICK:
+            raise ValueError("A chunk's own Engram reader needs VLLM_V41_ENGRAM_QUICK=1")
         if len(specs) != 2 or not 1 <= max_tokens <= 16384:
             raise ValueError("V4.1 Engram requires two bounded table channels")
         maximum = max_tokens * 24
         native = _native()
         words, channel_words, _ = native.shared_engram_control_layout(maximum)
-        self.data = self.control = self.reader = None
+        self.data = self.control = self.reader = self.watch = None
         try:
             self.data = SharedHostArena.create(2 * maximum * 144, "vllm-engram-rows")
             self.control = SharedHostArena.create(words * 8, "vllm-engram-control")
@@ -95,17 +102,22 @@ class SharedEngramOwner:
             try:
                 for spec in specs:
                     files.append(os.open(spec.path, os.O_RDONLY | os.O_CLOEXEC))
-                self.reader = native.SharedEngramReader(
+                quick = envs.VLLM_V41_ENGRAM_QUICK
+                table = EngramTable if quick else native.SharedEngramTable
+                self.reader = (
+                    QuickEngramReader if quick else native.SharedEngramReader
+                )(
                     self.data.address,
                     self.data.size,
                     self.control.address,
                     maximum,
                     144,
                     [
-                        native.SharedEngramTable(fd, s.offset, s.rows)
+                        table(fd, s.offset, s.rows)
                         for fd, s in zip(files, specs)
                     ],
                     timeout_ns,
+                    *((PATIENT,) if for_chunks else ()),
                 )
             finally:
                 for fd in files:
@@ -117,6 +129,12 @@ class SharedEngramOwner:
                     (channel * channel_words + 6) * 8,
                     _fingerprint(specs, maximum),
                 )
+            self.watch = ReaderWatch(
+                "chunks" if for_chunks else "rounds",
+                self.reader,
+                self.control.buffer,
+                maximum,
+            )
         except BaseException:
             self.close()
             raise
@@ -128,6 +146,9 @@ class SharedEngramOwner:
         self.control.send(connection)
 
     def close(self):
+        if self.watch is not None:
+            self.watch.close()
+            self.watch = None
         if self.reader is not None:
             self.reader.stop()
             self.reader = None
@@ -386,6 +407,23 @@ class SharedEngramRank:
             _publish[(1,)](self.control_view, self.counters, COUNT=count, **meta)
 
     def lookup(self, channel, tokens):
+        """The rows of ``tokens`` tokens as FP16 [tokens, 6144]."""
+        raw = self.mapped[self._arrived(channel, tokens)].view(-1, 144)
+        result = self.payload.decode(raw, self.codec)
+        _consume[(1,)](self.control_view, self.counters, **self._meta(channel))
+        return result.view(tokens, 6144)
+
+    def packed(self, channel, tokens):
+        """The same rows as they lie in the table, copied to this card: int32
+        [tokens, 864], for a stage that has no reader (HandedEngram)."""
+        host = self.host[self._arrived(channel, tokens)].view(torch.int32)
+        rows = torch.empty(host.shape, dtype=torch.int32, device=self.rank)
+        rows.copy_(host, non_blocking=True)  # registered memory, on this stream
+        _consume[(1,)](self.control_view, self.counters, **self._meta(channel))
+        return rows.view(tokens, -1)
+
+    def _arrived(self, channel, tokens) -> slice:
+        """Wait on the card for the reader; where the rows lie."""
         if (
             not self.ready
             or self.mapped is None
@@ -403,10 +441,7 @@ class SharedEngramRank:
             CHANNEL_WORDS=self.channel_words,
         )
         first = channel * self.maximum * 144
-        raw = self.mapped[first : first + count * 144].view(count, 144)
-        result = self.payload.decode(raw, self.codec)
-        _consume[(1,)](self.control_view, self.counters, **self._meta(channel))
-        return result.view(tokens, 6144)
+        return slice(first, first + count * 144)
 
     def close(self):
         try:
@@ -421,8 +456,37 @@ class SharedEngramRank:
             self.ready = False
 
 
+class HandedEngram:
+    """Stands where SharedEngramIO does on a stage without a reader: the first
+    stage hands the packed rows of one table with the residual."""
+
+    def __init__(self, path: str, channel: int, device: torch.device) -> None:
+        self.codec = engram_table_specs(path)[channel].codec
+        self.channel = channel
+        self.payload = _PromptPayload.from_env(self.codec)
+        self.runtime = self
+        self._rows: torch.Tensor | None = None
+        # The decoder's table must exist before a graph is captured.
+        _decode_rows(torch.zeros(1, 144, device=device, dtype=torch.uint8), self.codec)
+
+    def hand(self, rows: torch.Tensor) -> None:
+        if rows.dtype != torch.int32 or rows.ndim != 2 or rows.shape[1] != 864:
+            raise ValueError(f"Handed Engram rows are {tuple(rows.shape)} {rows.dtype}")
+        self._rows = rows
+
+    def lookup(self, channel: int, tokens: int) -> torch.Tensor:
+        rows, self._rows = self._rows, None
+        if channel != self.channel or rows is None or rows.shape[0] != tokens:
+            raise RuntimeError(
+                f"Engram table {channel}, {tokens} rows: this stage was handed "
+                f"table {self.channel}, {None if rows is None else rows.shape[0]} rows"
+            )
+        raw = rows.view(torch.uint8).view(tokens * 24, 144)
+        return self.payload.decode(raw, self.codec).view(tokens, 6144)
+
+
 class SharedEngramIO:
-    def __init__(self, path, max_tokens=2048, group=None):
+    def __init__(self, path, max_tokens=2048, group=None, for_chunks=False):
         from .quantization.gguf_shared_storage import _join_shared_group
 
         if group is None:
@@ -435,7 +499,11 @@ class SharedEngramIO:
             engram_table_specs(path) if group.rank_in_group == 0 else None, src=0
         )
         self.owner, self.data, self.control = _join_shared_group(
-            None, group, owner_factory=lambda: SharedEngramOwner(specs, max_tokens)
+            None,
+            group,
+            owner_factory=lambda: SharedEngramOwner(
+                specs, max_tokens, for_chunks=for_chunks
+            ),
         )
         self.runtime = None
         try:

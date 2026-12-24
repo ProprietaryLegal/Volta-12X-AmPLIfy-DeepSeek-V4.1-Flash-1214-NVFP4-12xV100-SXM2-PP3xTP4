@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import torch
 from torch.distributed import ProcessGroup
@@ -24,6 +24,9 @@ from vllm.platforms import current_platform
 from ..utils import StatelessProcessGroup
 from .base_device_communicator import DeviceCommunicatorBase
 from .collective_provider import CollectiveTrace
+
+if TYPE_CHECKING:
+    from vllm.model_executor.kernels.v41_rows_exchange import RowsExchange
 
 logger = init_logger(__name__)
 _SM70_TP4_LONG_PREFILL_BUFFER_BYTES = 8192 * 5120 * 2
@@ -235,6 +238,29 @@ class CudaCommunicator(DeviceCommunicatorBase):
                 "VLLM_V41_TP_EXACT_SUM=1 requires an enabled, fully connected "
                 "TP4 custom all-reduce communicator."
             )
+        # VLLM_V41_ROWS_EXCHANGE: set while a prompt chunk's layers want only
+        # this card's rows of their sums.
+        self.rows_exchange: RowsExchange | None = None
+        if (
+            envs.VLLM_V41_ROWS_EXCHANGE != "0"
+            and "tp" in unique_name
+            and self.world_size == 4
+        ):
+            from vllm.model_executor.kernels import v41_rows_exchange
+
+            if not envs.VLLM_V41_HC_ROWS or self._use_exact_tp4_sum:
+                raise ValueError(
+                    "VLLM_V41_ROWS_EXCHANGE needs VLLM_V41_HC_ROWS=1 and NCCL's sums"
+                )
+            assert self.pynccl_comm is not None
+            with torch.cuda.device(self.device):
+                self.rows_exchange = v41_rows_exchange.RowsExchange(
+                    self.rank_in_group,
+                    self.cpu_group,
+                    self.device,
+                    self.pynccl_comm.all_reduce,
+                    check=envs.VLLM_V41_ROWS_EXCHANGE == "check",
+                )
         if self.world_size > 1:
             self._log_all_reduce_backend_selection()
 
@@ -377,6 +403,10 @@ class CudaCommunicator(DeviceCommunicatorBase):
         )
 
     def all_reduce(self, input_: torch.Tensor) -> torch.Tensor:
+        rows = self.rows_exchange
+        if rows is not None and rows.takes(input_):
+            self._collective_trace.record("rows_exchange", input_)
+            return rows.scatter(input_)
         if self._use_exact_tp4_sum:
             assert self.ca_comm is not None
             out = self.ca_comm.exact_tp4_all_reduce(input_)

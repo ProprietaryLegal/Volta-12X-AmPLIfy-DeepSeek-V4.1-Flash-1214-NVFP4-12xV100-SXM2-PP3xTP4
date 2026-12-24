@@ -37,7 +37,7 @@ the temperature, which the speculator reads without a sync.
 
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import cached_property
 from importlib import import_module
@@ -47,12 +47,14 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from vllm import envs
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed import get_pp_group, get_tensor_model_parallel_rank
 from vllm.distributed.ec_transfer import has_ec_transfer
 from vllm.distributed.kv_transfer import has_kv_transfer_group
 from vllm.logger import init_logger
+from vllm.models.deepseek_v41.run_ahead import prompt_step, runs_ahead
 from vllm.sampling_params import SamplingType
 from vllm.v1.core.sched.output import NewRequestData
 from vllm.v1.core.sched.v41_multi_seq import (
@@ -244,6 +246,7 @@ class DeepseekV41ModelState(DefaultModelState):
                 "outside both the live rings and the snapshot raises.",
                 SNAPSHOT_HIT_KNOB,
             )
+        self._run_ahead = envs.VLLM_V41_PP_RUN_AHEAD
         self._prefill_skip: _PrefillSkip | None = None
         self._prompt_logprobs = np.zeros(self.max_num_reqs, dtype=np.bool_)
         rows = int(getattr(inner, "_v41_skip_rows", 0))
@@ -466,8 +469,11 @@ class DeepseekV41ModelState(DefaultModelState):
             # This CPU upper bound includes all scheduled speculative rows.
             # Grow before either eager execution or a full CUDA graph replay.
             self._paged_store.pages.ensure(int(input_batch.seq_lens_cpu_upper_bound[0]))
-        with self._prefill_skip_bound(
-            input_batch, req_states, cudagraph_mode, for_capture=for_capture
+        with (
+            self._prefill_skip_bound(
+                input_batch, req_states, cudagraph_mode, for_capture=for_capture
+            ),
+            self._ahead_step(input_batch, cudagraph_mode, for_capture),
         ):
             yield
         if not self._snapshot_hit or input_batch.is_dummy_batch or for_capture:
@@ -475,6 +481,27 @@ class DeepseekV41ModelState(DefaultModelState):
         if self.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
             return
         self._ring_forward(input_batch, req_states)
+
+    def _ahead_step(
+        self,
+        input_batch: InputBatch,
+        cudagraph_mode: CUDAGraphMode,
+        for_capture: bool,
+    ) -> AbstractContextManager[None]:
+        """VLLM_V41_PP_RUN_AHEAD: one request's short prompt step names its end."""
+        if (
+            not self._run_ahead
+            or for_capture
+            or input_batch.is_dummy_batch
+            or cudagraph_mode != CUDAGraphMode.NONE
+            or input_batch.num_reqs != 1
+        ):
+            return nullcontext()
+        rows = int(input_batch.num_scheduled_tokens[0])
+        start = int(input_batch.num_computed_tokens_np[0])
+        if start >= int(input_batch.prefill_len_np[0]) or not runs_ahead(rows):
+            return nullcontext()
+        return prompt_step(rows, start + rows)
 
     @contextmanager
     def _prefill_skip_bound(

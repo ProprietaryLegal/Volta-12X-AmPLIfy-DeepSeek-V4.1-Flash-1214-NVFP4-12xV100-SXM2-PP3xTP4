@@ -29,6 +29,7 @@ from vllm.tokenizers import TokenizerLike
 from vllm.utils import length_from_prompt_token_ids_or_embeds, random_uuid
 from vllm.utils.jsontree import json_iter_leaves
 from vllm.v1.engine import EngineCoreRequest
+from vllm.v1.token_i32 import TokenIds
 
 logger = init_logger(__name__)
 
@@ -476,7 +477,11 @@ class InputProcessor:
                         )
 
         if prompt_ids and tokenizer is not None:
-            max_input_id = max(prompt_ids, default=0)
+            max_input_id = (
+                int(prompt_ids.i32.max())  # VLLM_V41_TOKEN_I32
+                if isinstance(prompt_ids, TokenIds)
+                else max(prompt_ids, default=0)
+            )
 
             # NOTE: tokenizer.max_token_id is the tokenizer’s vocab size while
             # self.model_config.get_vocab_size() is the model’s vocab size.

@@ -7,9 +7,12 @@ pre-mix are not compatible. The initial implementation deliberately admits
 one request and at most 16K total tokens, with prefix caching disabled.
 """
 
+import contextlib
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
@@ -36,7 +39,10 @@ from vllm.model_executor.layers.deepseek_v41_engram import (
     V41EngramHashState,
     apply_engram_gate,
 )
-from vllm.model_executor.layers.deepseek_v41_engram_io import SharedEngramIO
+from vllm.model_executor.layers.deepseek_v41_engram_io import (
+    HandedEngram,
+    SharedEngramIO,
+)
 from vllm.model_executor.layers.fused_moe import FusedMoE
 from vllm.model_executor.layers.linear import (
     ColumnParallelLinear,
@@ -69,7 +75,7 @@ from vllm.v1.core.sched.v41_multi_seq import (
     multi_seq_requested,
 )
 
-from . import group_step, multi_rows, prefill_skip
+from . import group_step, multi_rows, prefill_skip, six_rows
 from .attention_ops import (
     WINDOW_RING,
     attend_paged_latents,
@@ -84,6 +90,7 @@ from . import prepare_side
 from .attn_fuse import FUSE_ATTN_POST, FUSE_ATTN_PREP, attn_post, attn_prep
 from .cache import V41LatentCache
 from .contract import (
+    ENGRAM_ROW_WORDS,
     INDEX_KEY_WIDTH,
     KV_ROW_WIDTH,
     MID_PREFILL_SKIP_KNOB,
@@ -98,10 +105,17 @@ from .contract import (
 from .engram_gather import gather_and_gate
 from .expert_topp import active_rule, route_hook
 from .norm import short_rms_max_rows, short_rms_norm
+from .parts import Parts, Progress, count_pieces, run_to_end
 from .pp_commit import StageCommit
 from .prefill_scratch import reuse_attention_output
 from .quant_rope import apply_rope, attention_qdq, rope_table
+from .run_ahead import HandedTensors
+from .start_side import DECODE_ROWS, StartSide
+from .step_rope import STEP_ROWS, StepRope, turn
 from vllm.logger import init_logger
+
+if TYPE_CHECKING:
+    from vllm.model_executor.kernels.v41_rows_exchange import RowsExchange
 
 logger = init_logger(__name__)
 
@@ -125,10 +139,68 @@ _K23_GRAPH_SETTINGS = " ".join(
     if getattr(envs, name)
 )
 _HC_ROWS = envs.VLLM_V41_HC_ROWS
+# The rows of _HC_ROWS from the first mix of a stage to its hand-off, through
+# both Engrams of the first stage (needs _HC_ROWS).
+_EDGE_ROWS = envs.VLLM_V41_EDGE_ROWS
+if _EDGE_ROWS and not _HC_ROWS:
+    raise ValueError("VLLM_V41_EDGE_ROWS=1 requires VLLM_V41_HC_ROWS=1")
+# The same split, and the weights PROMPT_CACHE keeps ready, on the chunks a
+# stage stops early on (after layer 20's attention). Without it such a chunk
+# runs every row of layers 14 to 19 on all four cards.
+_SKIP_SPLIT = envs.VLLM_V41_SKIP_SPLIT
+if _SKIP_SPLIT and not _EDGE_ROWS:
+    raise ValueError("VLLM_V41_SKIP_SPLIT=1 requires VLLM_V41_EDGE_ROWS=1")
+# On such a chunk nothing reads the output of the attention it stops after: only
+# the rows, keys and window it stores. The switch leaves the rest of it out.
+_SKIP_KEYS = envs.VLLM_V41_SKIP_KEYS
+
+
+def _round_as(text: str) -> frozenset[int] | None:
+    """VLLM_V41_PP_ROUND_AS: "14,28" for answers first given by stages that
+    begin at layers 0, 14 and 28; None when it is not set."""
+    if not text:
+        return None
+    firsts = [int(item) for item in text.split(",")]
+    if firsts != sorted(set(firsts)) or not 0 < firsts[0] <= firsts[-1] < 40:
+        raise ValueError(f"VLLM_V41_PP_ROUND_AS={text!r}: ascending first layers of later stages")
+    return frozenset(firsts)
+
+
+# Between two layers of one stage one fused kernel adds up the residual, the
+# next layer's mixes and its input. Where a stage ends the sender runs an
+# expand kernel and the receiver a mix and a collapse kernel, which add in
+# another order. A cut at a layer that is not named here lay inside a stage
+# when the accepted answers were given, so both sides run the fused kernel.
+_ROUND_AS = _round_as(envs.VLLM_V41_PP_ROUND_AS)
+# v41_pp_handoff.SWITCH (not imported: it imports this package's stage plan).
+_LEAN_HANDOFF = os.environ.get("VLLM_V41_PP_LEAN_HANDOFF") == "1"
+_ROWS_EXCHANGE = envs.VLLM_V41_ROWS_EXCHANGE != "0"
 _GATE_ROWS = envs.VLLM_V41_GATE_ROWS
 _QKV_ROWS = envs.VLLM_V41_QKV_ROWS
 _C2_ROWS = envs.VLLM_V41_C2_ROWS
+_STEP_ROPE = envs.VLLM_V41_STEP_ROPE
+_NORM_ROWS = envs.VLLM_V41_NORM_ROWS
+_FFN_SUM = envs.VLLM_V41_FFN_SUM
+# The prompt switches that say nothing of their own. Each worker names the ones
+# that are on, so that a boot's log shows what every worker runs.
+_PROMPT_SWITCHES = {
+    name: value
+    for name, value in (
+        ("VLLM_V41_EDGE_ROWS", _EDGE_ROWS),
+        ("VLLM_V41_HOST_ROWS", envs.VLLM_V41_HOST_ROWS),
+        ("VLLM_V41_STEP_ROPE", _STEP_ROPE),
+        ("VLLM_V41_NORM_ROWS", _NORM_ROWS),
+        ("VLLM_V41_FFN_SUM", _FFN_SUM),
+        ("VLLM_V41_HC_FOLD", envs.VLLM_V41_HC_FOLD),
+        ("VLLM_V41_PROMPT_CACHE", int(prompt_cache.MODE.value)),
+        ("VLLM_V41_SKIP_SPLIT", _SKIP_SPLIT),
+        ("VLLM_V41_SKIP_KEYS", _SKIP_KEYS),
+    )
+    if value
+}
 _HC_FUSED = envs.VLLM_V41_HC_FUSED == "1"
+if _SKIP_KEYS and not _HC_FUSED:
+    raise ValueError("VLLM_V41_SKIP_KEYS=1 requires VLLM_V41_HC_FUSED=1")
 _ROUTER_FUSED = envs.VLLM_V41_ROUTER_FUSED == "1"
 _ENGRAM_GATHER_ROWS = int(envs.VLLM_V41_ENGRAM_GATHER_ROWS)
 _PREFILL_SCRATCH_REUSE = envs.VLLM_V41_PREFILL_SCRATCH_REUSE == "1"
@@ -183,9 +255,30 @@ class V41SharedMLP(nn.Module):
 
     def forward(self, x):
         pair = dense_tm.fused(self.gate_proj, x)
+        if pair is None:
+            pair = prompt_cache.shared_pair(x, self.gate_proj, self.up_proj)
         gate, up = pair if pair is not None else (self.gate_proj(x), self.up_proj(x))
         activated = swiglu(gate, up)
         return self.down_proj(activated)
+
+
+def _sums_through_nccl(x: torch.Tensor) -> bool:
+    """A prompt chunk whose expert output is added on this card and then summed
+    by NCCL. Smaller ones have the engine's own sum of both parts at once."""
+    if not (
+        x.ndim == 2
+        and 64 <= x.shape[0] <= 4096
+        and x.shape[1] == 5120
+        and x.is_cuda
+        and x.dtype == torch.float16
+        and x.is_contiguous()
+        and get_tensor_model_parallel_world_size() == 4
+    ):
+        return False
+    from vllm.distributed import get_tp_group
+
+    small = get_tp_group().device_communicator.ca_comm
+    return small is None or not small.should_custom_ar(x)
 
 
 def _full_prompt(x: torch.Tensor) -> bool:
@@ -222,6 +315,37 @@ def _gate_projection(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
 _Mix = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
 
+def _expand_as_inside(
+    y: torch.Tensor, hidden: torch.Tensor, mix: _Mix, norm: torch.Tensor
+) -> None:
+    """The sender's half of a cut that rounds as inside a stage: expand_hc in
+    place by the fused kernel. The next layer's input it also makes is dropped."""
+    pre, post, comb = mix
+    hc_transition(hidden, y, post, comb, pre, norm)
+
+
+def _mix_as_inside(
+    hidden: torch.Tensor,
+    pre: torch.Tensor,
+    norm: torch.Tensor,
+    fn: torch.Tensor,
+    scale: torch.Tensor,
+    base: torch.Tensor,
+) -> tuple[torch.Tensor, _Mix]:
+    """The receiver's half: the fused kernel on a residual that is expanded
+    already. With 1 on the diagonal of comb, 0 elsewhere and post 0 its expand
+    returns every value it was given (a zero may change its sign)."""
+    rows, streams, width = hidden.shape
+    comb = hidden.new_zeros((rows, streams, streams))
+    comb.diagonal(dim1=1, dim2=2).fill_(1)
+    return hc_transition(
+        hidden,
+        hidden.new_zeros((rows, width), dtype=torch.float16),
+        hidden.new_zeros((rows, streams)),
+        comb, pre, norm, fn, scale, base,
+    )
+
+
 @dataclass(frozen=True)
 class _PrefillRows:
     """The full-width attention and FFN sums are unchanged.
@@ -245,7 +369,11 @@ class _PrefillRows:
         if (
             _HC_ROWS
             and 768 <= tokens <= 4092
-            and (start, end) in ((0, 14), (14, 28), (28, 40))
+            and (start, end)
+            in (
+                *((0, 14), (14, 28), (28, 40)),
+                *((0, 8), (8, 14), (28, 36), (36, 40)),  # a test layout, not released
+            )
             and envs.VLLM_V41_MHC_PREFILL == "1"
             and not _PP_BOUNDARY_SIM
             and get_tensor_model_parallel_world_size() == 4
@@ -254,6 +382,12 @@ class _PrefillRows:
         return None
 
     def gather(self, local: torch.Tensor) -> torch.Tensor:
+        exchange = _rows_exchange()
+        if exchange is not None and exchange.carries(local, self.tokens):
+            return exchange.gather(local, self.tokens, self._gather)
+        return self._gather(local)
+
+    def _gather(self, local: torch.Tensor) -> torch.Tensor:
         # Only the last rank can be short. Pad the transfer, never the model.
         if len(local) != self.width:
             local = torch.cat((local, local[: self.width - len(local)]))
@@ -262,6 +396,91 @@ class _PrefillRows:
 
     def auxiliary(self, hidden: torch.Tensor) -> torch.Tensor:
         return self.gather(hidden[self.part].mean(1).mul_(2.0**-6).half())
+
+    # -- VLLM_V41_EDGE_ROWS: the parts of a stage that still ran every row on
+    # every rank (first mix, both Engrams, the gather before the hand-off).
+    def open(self, embedded: torch.Tensor) -> torch.Tensor:
+        """The four FP32 streams of this rank's rows; the rest stays unset."""
+        streams = torch.empty(
+            (self.tokens, 4, embedded.shape[-1]),
+            dtype=torch.float32, device=embedded.device,
+        )
+        streams[self.part].copy_(embedded[self.part][:, None])
+        return streams
+
+    def first_mix(
+        self,
+        hidden: torch.Tensor,
+        pre: torch.Tensor,
+        norm: torch.Tensor,
+        fn: torch.Tensor,
+        scale: torch.Tensor,
+        base: torch.Tensor,
+    ) -> tuple[torch.Tensor, _Mix]:
+        """hc_mixes and collapse_hc, where no transition made the inputs."""
+        local = hidden[self.part]
+        if len(pre) == self.tokens:
+            pre = pre[self.part]
+        mix = hc_mixes(hidden, fn, scale, base, part=self.part)
+        return self.gather(collapse_hc(local, pre, norm)), mix
+
+    def first_mix_as_inside(
+        self,
+        hidden: torch.Tensor,
+        pre: torch.Tensor,
+        norm: torch.Tensor,
+        fn: torch.Tensor,
+        scale: torch.Tensor,
+        base: torch.Tensor,
+    ) -> tuple[torch.Tensor, _Mix]:
+        if len(pre) == self.tokens:
+            pre = pre[self.part]
+        out, mix = _mix_as_inside(hidden[self.part], pre, norm, fn, scale, base)
+        return self.gather(out), mix
+
+    def close_as_inside(
+        self, y: torch.Tensor, hidden: torch.Tensor, mix: _Mix, norm: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        _expand_as_inside(y[self.part], hidden[self.part], mix, norm)
+        return hidden, self.gather(mix[0])
+
+    def expand(self, y: torch.Tensor, hidden: torch.Tensor, mix: _Mix) -> None:
+        _, post, comb = mix
+        expand_hc(y[self.part], hidden[self.part], post, comb, inplace=True)
+
+    def exchange(self, local: torch.Tensor) -> torch.Tensor:
+        """[tokens, C] of this rank's columns -> [own rows, 4 C] of every rank's."""
+        from vllm.distributed import get_tp_group
+
+        comm = get_tp_group().device_communicator.pynccl_comm
+        if comm is None or comm.disabled or not local.is_contiguous():
+            raise RuntimeError("V41_EDGE_ROWS requires PyNCCL and a contiguous projection")
+        rank, columns = get_tensor_model_parallel_rank(), local.shape[1]
+        own = self.part.stop - self.part.start
+        parts = local.new_empty((4, own, columns))
+        comm.group_start()
+        for peer in range(4):
+            if peer != rank:
+                first = peer * self.width
+                comm.send(local[first : min(first + self.width, self.tokens)], peer)
+                comm.recv(parts[peer], peer)
+        comm.group_end()
+        parts[rank].copy_(local[self.part])
+        return parts.transpose(0, 1).reshape(own, 4 * columns)
+
+    def close(
+        self, y: torch.Tensor, hidden: torch.Tensor, mix: _Mix
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """finish() without the gather of the residual."""
+        self.expand(y, hidden, mix)
+        return hidden, self.gather(mix[0])
+
+    def complete(self, hidden: torch.Tensor) -> torch.Tensor:
+        """The hand-off sends each rank's own quarter. Where a quarter of the
+        tensor is a whole number of rows it is this rank's part already."""
+        if self.tokens == 4 * self.width and _LEAN_HANDOFF:
+            return hidden
+        return self.gather(hidden[self.part].contiguous())
 
     def last(
         self, hidden: torch.Tensor, y: torch.Tensor, mix: _Mix, norm: torch.Tensor
@@ -312,6 +531,18 @@ class _PrefillRows:
         return hidden, self.gather(pre)
 
 
+def _rows_exchange() -> "RowsExchange | None":
+    """VLLM_V41_ROWS_EXCHANGE: this board's exchange, None with the switch off."""
+    if not _ROWS_EXCHANGE:
+        return None
+    from vllm.distributed import get_tp_group
+
+    exchange = get_tp_group().device_communicator.rows_exchange
+    if exchange is None:
+        raise RuntimeError("VLLM_V41_ROWS_EXCHANGE has no exchange on this board")
+    return exchange
+
+
 class V41Gate(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -326,6 +557,10 @@ class V41Gate(nn.Module):
             requires_grad=False,
         )
         self.temperature = getattr(config, "gate_temp", 1.0)
+        if envs.VLLM_V41_SLIM_ROUTE6:
+            from vllm.model_executor.kernels import v41slimr_bind
+
+            v41slimr_bind.prepare()  # what it needs, and a missing or changed library, stop the boot
 
     def forward(self, x):
         logits = _gate_projection(x, self.weight)
@@ -335,6 +570,8 @@ class V41Gate(nn.Module):
 class V41MoE(nn.Module):
     # Target layers take the lossy decode prune (VLLM_V41_PRUNE_*); drafts do not.
     prune_routes = True
+    live = None  # live_rows.bind sets it on the target's layers
+    routed = None  # six_rows.partials: around one call, the experts its own router chose
 
     def __init__(self, vllm_config, prefix):
         super().__init__()
@@ -363,13 +600,16 @@ class V41MoE(nn.Module):
 
     def _route(self, hidden_states, gating_output, topk, renormalize):
         del hidden_states, renormalize
+        if self.routed is not None:
+            return self.routed.weights, self.routed.experts
         if _ROUTER_FUSED and gating_output.is_cuda:
             # The lossy decode prune runs inside the router kernel (no launch).
             rule = active_rule(self, gating_output.shape[0])
             if rule is not None and _PRED_STATS:
                 raise RuntimeError("VLLM_V41_PRUNE_* excludes VLLM_V41_PRED_STATS")
             routed = route_topk(
-                gating_output.float(), self.gate.bias, topk, self.scale, prune=rule
+                gating_output.float(), self.gate.bias, topk, self.scale, prune=rule,
+                live=self.live,
             )
             if _SKIP_SUBST:
                 stash_router(gating_output.float(), self.gate.bias, self.scale)
@@ -385,7 +625,24 @@ class V41MoE(nn.Module):
         )
 
     def forward(self, x):
+        # A drafter layer routes to three experts and never sees a prompt here.
+        if _FFN_SUM and self.experts.top_k == 6 and _sums_through_nccl(x):
+            return self._prompt(x)
         return self.experts(hidden_states=x, router_logits=self.gate(x))
+
+    def _prompt(self, x):
+        """VLLM_V41_FFN_SUM: the runner's steps on a prompt chunk, in its order,
+        except that the routed sum adds the shared expert's output itself."""
+        native = self.experts.quant_method.native_moe
+        if native is None:
+            raise RuntimeError("VLLM_V41_FFN_SUM needs the native NVFP4 experts")
+        logits = self.gate(x)
+        shared = self.shared_experts(x)
+        weights, ids = self._route(x, logits, self.experts.top_k, True)
+        partial = native.forward_prefill(
+            x, ids.to(torch.int32).contiguous(), weights.contiguous(), shared=shared
+        )
+        return tensor_model_parallel_all_reduce(partial)
 
 
 class V41Engram(nn.Module):
@@ -407,8 +664,14 @@ class V41Engram(nn.Module):
             torch.empty(4, config.hidden_size, dtype=torch.float32), requires_grad=False
         )
 
-    def forward(self, x, io, valid_tokens):
+    def forward(self, x, io, valid_tokens, rows: "_PrefillRows | None" = None):
         embedding = io.runtime.lookup(self.channel, x.shape[0])
+        if rows is not None:
+            apply_engram_gate(
+                x[rows.part], rows.exchange(self.wkv(embedding)),
+                self.q_weight, self.k_weight, valid_tokens[rows.part], inplace=True,
+            )
+            return x
         return gather_and_gate(
             self.wkv(embedding), x, self.q_weight, self.k_weight,
             valid_tokens, _ENGRAM_GATHER_ROWS,
@@ -532,9 +795,15 @@ class V41Indexer(nn.Module):
         ratio,
         store=None,
         source=None,
+        angles=None,
     ):
         query = self.wq_b(qr).view(x.shape[0], self.heads, 128)
-        query = attention_qdq(apply_rope(query, positions, table), fp4=True, group=32)
+        if angles is not None:
+            query = attention_qdq(turn(query, angles), fp4=True, group=32)
+        else:
+            query = attention_qdq(
+                apply_rope(query, positions, table), fp4=True, group=32
+            )
         weights = self.weights_proj(x) * (1.0 / 64.0)
         if store is not None:
             return select_packed_positions(
@@ -652,11 +921,18 @@ class _SharedAttention:
         self.valid = None
         # Layer 0's window metadata, shared by the window-ring layers.
         self.metadata = None
+        # VLLM_V41_STEP_ROPE: this forward's rotation rows of both rope bases
+        # (step_rope); None outside a forward that wrote them.
+        self.angles: torch.Tensor | None = None
         # G4b packed KV store (None: paged FP16 caches).
         self.store = None
         # This forward's (compressed latents, index keys) of the KV source the
         # stage exports to the next one (contract.StagePlan.export_source).
         self.export = None
+
+    def step_angles(self, compressed) -> torch.Tensor | None:
+        """The rows by which a layer of that base turns this step's tokens."""
+        return None if self.angles is None else self.angles[int(bool(compressed))]
 
 
 _ATT_T = {
@@ -794,6 +1070,10 @@ class V41Attention(nn.Module):
         )
 
     def _window_projection(self, x):
+        if envs.VLLM_V41_SPLIT_QKV6:
+            split = six_rows.project(self.wq_a.v41_small_m, x, self.q_norm.weight, self.q_norm.eps)
+            if split is not None:
+                return split
         pair = dense_tm.fused(self.wq_a, x)
         if pair is not None:
             q_low, kv_low = pair
@@ -802,6 +1082,36 @@ class V41Attention(nn.Module):
         else:
             q_low, kv_low = self.wq_a(x), self.wkv(x)
         return self.q_norm(q_low), kv_low
+
+    def _window_rows(self, x, positions, table, *, window_only=False):
+        """VLLM_V41_NORM_ROWS: _window_projection's rows on this card's quarter
+        through q_norm and through the window's norm, rotation and rounding,
+        before the gathers that carry them. Each of these works row by row.
+        The first of the two is None with ``window_only``."""
+        if dense_tm.fused(self.wq_a, x) is not None:
+            raise RuntimeError("VLLM_V41_NORM_ROWS excludes the fused prompt projections")
+        rows = _PrefillRows.split(len(x))
+        local = x[rows.part]
+        window = self.kv_norm(self.wkv(local))
+        angles = self.shared.step_angles(self.ratio)
+        window = self._turned(
+            window,
+            positions[rows.part],
+            table,
+            None if angles is None else angles[rows.part],
+        )
+        window = attention_qdq(window, inplace=True)
+        if window_only:
+            return None, rows.gather(window)
+        return rows.gather(self.q_norm(self.wq_a(local))), rows.gather(window)
+
+    def _turned(self, x, positions, table, angles=None):
+        """apply_rope on rows this layer owns and reads nowhere else."""
+        if angles is None:
+            angles = self.shared.step_angles(self.ratio)
+        if angles is None:
+            return apply_rope(x, positions, table)
+        return turn(x, angles)
 
     def _write_window(self, window, positions, valid, metadata):
         insert_latents(
@@ -813,12 +1123,26 @@ class V41Attention(nn.Module):
             block_size=metadata.block_size,
         )
 
-    def forward(self, x, positions, table, *, local_wo: bool = False):
+    def forward(
+        self, x, positions, table, *, local_wo: bool = False, keys_only: bool = False
+    ):
+        """``keys_only`` (VLLM_V41_SKIP_KEYS): store what a later step or stage
+        reads of this layer, its rows, its keys and its window, and return None."""
         tokens = x.shape[0]
         _tmark("a.proj", tokens)
         metadata = (
             self.shared.metadata if self.ring_window else self.window_cache.metadata()
         )
+        if keys_only and (
+            metadata is None
+            or self.shared.store is None
+            or not self.ratio
+            or not hasattr(self, "compressor")
+        ):
+            raise RuntimeError(
+                f"VLLM_V41_SKIP_KEYS: layer {self.layer} does not store its own rows "
+                "in the packed store on this step"
+            )
         pending = None
         if (
             self.shared.prep_stream is not None
@@ -839,6 +1163,11 @@ class V41Attention(nn.Module):
                 lambda q, k: self._prep_fused(tokens, q, k, positions, table),
             )
             qr, query, window = pending.normalized, pending.query, pending.window
+        elif _NORM_ROWS and _QKV_ROWS and self.ring_capable and _full_prompt(x):
+            qr, window = self._window_rows(x, positions, table, window_only=keys_only)
+            query = None if keys_only else self._turned(
+                self.wq_b(qr).view(tokens, self.heads, 512), positions, table
+            )
         else:
             qr, kv_low = self._window_projection(x)
             if FUSE_ATTN_PREP:
@@ -899,6 +1228,10 @@ class V41Attention(nn.Module):
                                 f"{compact.dtype} / {key.dtype}, the hand-off is FP16"
                             )
                         self.shared.export = (compact, key)
+                    if keys_only:
+                        if self.ring_window or self.anchor_ring:
+                            insert_window_ring(self.window_ring, window, positions, valid)
+                        return None
                 elif hasattr(self, "compressor"):
                     _tmark("a.compressor", tokens)
                     latent = self.compressor(x, positions)
@@ -935,6 +1268,7 @@ class V41Attention(nn.Module):
                         self.ratio,
                         store,
                         self.source,
+                        self.shared.step_angles(self.ratio),
                     )
                     if store is not None and tokens <= 8:
                         store.fill_selected(self.source, self.shared.topk, positions)
@@ -963,6 +1297,15 @@ class V41Attention(nn.Module):
                 if not self.ring_window:
                     self._write_window(window, positions, valid, metadata)
             _tmark("a.attend", tokens)
+            if envs.VLLM_V41_ATTEND6:
+                output = six_rows.attend(
+                    query, positions, valid, self.attn_sink,
+                    self.shared.step_angles(self.ratio), arguments,
+                )
+                if output is not None:
+                    return self._project_quantized(
+                        output.view(tokens, self.groups, 4096), local_wo=local_wo
+                    )
             output = attend_paged_latents(
                 query,
                 positions,
@@ -985,7 +1328,13 @@ class V41Attention(nn.Module):
                 values, valid = ring_values
                 insert_window_ring(self.window_ring, values, positions, valid)
             return self._project_quantized(
-                reuse_attention_output(output, positions, table, self.groups)
+                reuse_attention_output(
+                    output,
+                    positions,
+                    table,
+                    self.groups,
+                    self.shared.step_angles(self.ratio),
+                )
             )
         if FUSE_ATTN_POST:
             return self._post_fused(
@@ -1023,13 +1372,14 @@ class V41Attention(nn.Module):
     def _prep_fused(self, tokens, qr, kv_low, positions, table):
         # VLLM_V41_FUSE_ATTN_PREP: forward's query and window lines, one launch.
         q_high = self.wq_b(qr).view(tokens, self.heads, 512)
+        angles = self.shared.step_angles(self.ratio)
         prepared = attn_prep(
-            q_high, kv_low, self.kv_norm.weight, self.kv_norm.eps, positions, table
+            q_high, kv_low, self.kv_norm.weight, self.kv_norm.eps, positions, table, angles
         )
         if prepared is not None:
             return prepared
-        query = apply_rope(q_high, positions, table)
-        window = attention_qdq(apply_rope(self.kv_norm(kv_low), positions, table))
+        query = self._turned(q_high, positions, table)
+        window = attention_qdq(self._turned(self.kv_norm(kv_low), positions, table))
         return query, window
 
     def _post_fused(
@@ -1040,7 +1390,14 @@ class V41Attention(nn.Module):
         values, valid = ring_values if ring_values is not None else (None, None)
         ring = self.window_ring if ring_values is not None else None
         quantized = attn_post(
-            output, positions, table, self.groups, ring, values, valid
+            output,
+            positions,
+            table,
+            self.groups,
+            ring,
+            values,
+            valid,
+            self.shared.step_angles(self.ratio),
         )
         if quantized is not None:
             return self._project_quantized(quantized, local_wo=local_wo)
@@ -1179,6 +1536,8 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
     # VLLM_V41_MULTI_ROWS: the open multi-request step's plan (the runner
     # sets it around the forward; group_step.py).
     v41_plan: group_step.StepPlan | None = None
+    # VLLM_V41_PP_ROUND_AS (_init_round_as): this stage's own two cuts.
+    _v41_enters_inside = _v41_leaves_inside = False
 
     def __init__(self, vllm_config, prefix):
         super().__init__()
@@ -1201,6 +1560,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         # Global layer ids are kept: list index == checkpoint layer id, and
         # layers owned by the other stage are PPMissingLayer placeholders.
         self.start_layer, self.end_layer = self.stage.first, self.stage.stop
+        self._init_round_as(c)
         if self.stage.mirror_source is not None and not _PACKED_KV:
             raise ValueError(
                 f"V4.1 stage of layers {self.start_layer}-{self.end_layer - 1} mirrors "
@@ -1255,6 +1615,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         self.register_buffer(
             "compressed_rope", rope_table(compressed=True), persistent=False
         )
+        self.step_rope = StepRope(self.window_rope.device) if _STEP_ROPE else None
         self.register_buffer(
             "pending_length", torch.zeros(1, dtype=torch.int64), persistent=False
         )
@@ -1265,7 +1626,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             "pending_prefill", torch.ones(1, dtype=torch.bool), persistent=False
         )
         self.hash_state: V41EngramHashState | None = None
-        self.engram_io: SharedEngramIO | None = None
+        self.engram_io: SharedEngramIO | HandedEngram | None = None
         # PP: a stage that owns committed per-step state (the Engram hash on
         # the first stage, the ratio-2 compressors of its own KV sources) and
         # is not the last stage never samples, so it commits its own forwards
@@ -1276,6 +1637,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         # Per forward: whether attention metadata exists (a profile forward
         # has none).
         self._v41_has_metadata = False
+        self.start_side = StartSide() if envs.VLLM_V41_START_SIDE else None
         self.register_buffer(
             "stage_commit_count", torch.zeros(1, dtype=torch.int64), persistent=False
         )
@@ -1305,6 +1667,11 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 max(self.start_layer, self._v41_skip_after + 1),
                 self.end_layer - 1,
             )
+        for name, on in _PROMPT_SWITCHES.items():
+            logger.info(
+                "%s=%d active (stage %d, TP rank %d)",
+                name, on, self.stage.rank, get_tensor_model_parallel_rank(),
+            )
         # M1: called eagerly with (hidden, pre) at a real or simulated stage
         # boundary (benchmarks/deepseek_v41/tools/pp2_m1.py).
         self.pp_boundary_tap: Callable[[torch.Tensor, torch.Tensor], None] | None = None
@@ -1318,17 +1685,26 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
     def tail_engram(self):
         """The Engram of the next stage's first layer, applied here after this
         stage's last layer (contract.StagePlan.tail_engram): that layer's own
-        module, held at its checkpoint place ``layers[L].engram``, with this
-        stage's sidecar reader. None on every other stage."""
+        module, held at its checkpoint place ``layers[L].engram``, with the
+        first stage's sidecar reader, or on the second stage with the rows the
+        first hands it. None on every other stage."""
         tail = self.stage.tail_engram
         return None if tail is None else self.layers[tail].engram
 
     def prepare_postload(self):
         # Engram, its hash state and the sidecar reader belong to the first
         # pipeline stage only; later stages never open the Engram sidecar.
-        if self.hash_state is not None or not get_pp_group().is_first_rank:
+        if self.engram_io is not None:
             return
         c = self.config
+        path = self.vllm_config.load_config.model_loader_extra_config["engram_path"]
+        if not self.stage.is_first:
+            if self.stage.tail_engram is not None:
+                channel = tuple(c.engram_layer_ids).index(self.stage.tail_engram)
+                self.engram_io = HandedEngram(
+                    path, channel, self.pending_length.device
+                )
+            return
         maximum = self.vllm_config.scheduler_config.max_num_batched_tokens
         self.hash_state = V41EngramHashState(
             self.engram_token_map,
@@ -1339,8 +1715,24 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             max_tokens=maximum,
             max_context=max(16384, self.vllm_config.model_config.max_model_len),
         )
-        path = self.vllm_config.load_config.model_loader_extra_config["engram_path"]
         self.engram_io = SharedEngramIO(path, max_tokens=maximum)
+
+    def chunk_engram_io(self):
+        """VLLM_V41_READ_SLICES: a second reader (or, behind the first stage, a
+        second place for handed rows) for a prompt chunk that waits between two
+        layers while rounds look up theirs. None where no Engram is applied."""
+        if self.engram_io is None:
+            return None
+        c = self.config
+        path = self.vllm_config.load_config.model_loader_extra_config["engram_path"]
+        if self.stage.is_first:
+            return SharedEngramIO(
+                path,
+                max_tokens=self.vllm_config.scheduler_config.max_num_batched_tokens,
+                for_chunks=True,
+            )
+        channel = tuple(c.engram_layer_ids).index(self.stage.tail_engram)
+        return HandedEngram(path, channel, self.pending_length.device)
 
     def v41_init_slots(self, num_slots):
         """VLLM_V41_MULTI_SEQ: one copy of the per-request state per slot.
@@ -1369,6 +1761,20 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             )
             _join_expert_writebacks()
             return result
+        return run_to_end(
+            self.parts(input_ids, positions, inputs_embeds, intermediate_tensors, None)
+        )
+
+    def parts(
+        self, input_ids, positions, inputs_embeds, intermediate_tensors, halves: bool | None
+    ) -> Parts[Any]:
+        """One request's forward. ``halves`` None: it runs through. Otherwise
+        (VLLM_V41_READ_SLICES) it stops behind every layer, with True also
+        between a layer's attention and its experts, and whoever drives it may
+        run other requests before it goes on. What those overwrite is put by
+        and put back by the driver (v41_read_lane.Shelf), not here."""
+        if halves is not None and not _HC_FUSED:
+            raise RuntimeError("VLLM_V41_READ_SLICES cuts the fused layer loop only")
         tokens = positions.numel()
         if (
             _EMPTY_CACHE_TOKENS
@@ -1388,30 +1794,50 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         if (
             prompt_cache.ENABLED
             and metadata is not None
-            and tokens in (4092, 4096)
-            and self._v41_skip_layer is None
+            and prompt_cache.wants(tokens)
+            and (
+                self._v41_skip_layer is None
+                # A stage that starts behind the skip has nothing to multiply.
+                or (_SKIP_SPLIT and self.start_layer <= self._v41_skip_layer)
+            )
             and not torch.cuda.is_current_stream_capturing()
         ):
-            prompt_cache.borrow(self._v41_shared.store)
+            prompt_cache.borrow(
+                self._v41_shared.store,
+                self.end_layer - self.start_layer,
+                sum(
+                    self.stage.first <= e < self.stage.stop
+                    and e != self.stage.upstream_engram
+                    or e == self.stage.tail_engram
+                    for e in self.config.engram_layer_ids
+                ),
+            )
         valid = metadata.slot_mapping[:tokens] >= 0 if metadata is not None else None
         anchor.shared.valid = valid
         anchor.shared.export = None
+        anchor.shared.angles = None
+        if self.step_rope is not None and tokens <= STEP_ROWS:
+            anchor.shared.angles = self.step_rope.fill(
+                positions, self.window_rope, self.compressed_rope
+            )
         self._v41_has_metadata = metadata is not None
+        side = self.start_side if tokens <= DECODE_ROWS else None
         if metadata is not None:
-            if self.start_layer == 0:
-                # Engram and its hash state live on the first stage only.
-                assert (
-                    self.hash_state is not None
-                    and self.engram_io is not None
-                    and self.engram_io.runtime is not None
-                )
-                hashes = self.hash_state(input_ids, positions, valid)
-                self.engram_io.runtime.prefetch(hashes)
-            # Every stage: the first commits from these, the last clips its
-            # samples with them (output_budget).
-            self.pending_length.fill_(tokens)
-            self.pending_position.copy_(positions[:1])
-            self.pending_prefill.copy_(metadata.is_prefilling[:1])
+            with contextlib.nullcontext() if side is None else side.beside():
+                if self.start_layer == 0:
+                    # Engram and its hash state live on the first stage only.
+                    assert (
+                        self.hash_state is not None
+                        and self.engram_io is not None
+                        and self.engram_io.runtime is not None
+                    )
+                    hashes = self.hash_state(input_ids, positions, valid)
+                    self.engram_io.runtime.prefetch(hashes)
+                # Every stage: the first commits from these, the last clips its
+                # samples with them (output_budget).
+                self.pending_length.fill_(tokens)
+                self.pending_position.copy_(positions[:1])
+                self.pending_prefill.copy_(metadata.is_prefilling[:1])
         if intermediate_tensors is None:
             if self.start_layer != 0:
                 raise ValueError("V4.1 pipeline stage needs the previous HC residual")
@@ -1421,7 +1847,11 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             # FP16 cannot carry the full HC residual range of valid special
             # tokens. Keep only this stream in FP32; collapse+RMSNorm returns
             # FP16 at every dense/attention/expert input boundary.
-            hidden = hidden.float()[:, None].expand(-1, 4, -1).contiguous()
+            edges = self._edge_rows(tokens)
+            if edges is not None:
+                hidden = edges.open(hidden)
+            else:
+                hidden = hidden.float()[:, None].expand(-1, 4, -1).contiguous()
             pre = torch.zeros(tokens, 4, device=hidden.device, dtype=torch.float32)
             pre[:, 0] = 1
         else:
@@ -1431,8 +1861,8 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             self._receive_extras(intermediate_tensors, positions, valid, metadata)
         auxiliary: Any = []
         if _HC_FUSED:
-            result = self._forward_fused(
-                hidden, positions, pre, metadata, valid, auxiliary
+            result = yield from self._fused_parts(
+                hidden, positions, pre, metadata, valid, auxiliary, halves
             )
             _join_expert_writebacks()
         else:
@@ -1440,6 +1870,8 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 hidden, positions, pre, metadata, valid, auxiliary
             )
             _join_expert_writebacks()
+        if side is not None:
+            side.join()
         if (
             _EMPTY_CACHE_TOKENS
             and tokens >= _EMPTY_CACHE_TOKENS
@@ -1487,6 +1919,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         requests = group_step.requests(plan, batch)
         anchor = self.layers[self.start_layer].attn
         shared = anchor.shared
+        shared.angles = None  # each request's layers see their own rows only
         prefix = anchor.window_cache.prefix
         hashes = []
         for r in requests:
@@ -1615,6 +2048,49 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 return (result, auxiliary) if auxiliary else result
         raise AssertionError("V4.1 group forward requires at least one layer")
 
+    def _stage_rows(self, tokens: int) -> _PrefillRows | None:
+        """The row split of this forward's residual (VLLM_V41_HC_ROWS)."""
+        if (
+            not _HC_ROWS
+            or not self._v41_has_metadata
+            or (
+                getattr(self, "_v41_skip_layer", None) is not None and not _SKIP_SPLIT
+            )
+        ):
+            return None
+        return _PrefillRows.for_stage(self.start_layer, self.end_layer, tokens)
+
+    def _edge_rows(self, tokens: int) -> _PrefillRows | None:
+        return self._stage_rows(tokens) if _EDGE_ROWS and _HC_FUSED else None
+
+    def _init_round_as(self, config) -> None:
+        """VLLM_V41_PP_ROUND_AS: which of this stage's two cuts round as inside a stage."""
+        first, stop = self.start_layer, self.end_layer
+        if _ROUND_AS is None:
+            return
+        # Before an Engram layer both forms are the edge's: nothing to choose.
+        engrams = set(config.engram_layer_ids)
+        within = sorted(i for i in _ROUND_AS - engrams if first < i < stop)
+        if within:
+            raise ValueError(
+                f"VLLM_V41_PP_ROUND_AS names layer {within[0]}, inside this stage of layers "
+                f"{first}-{stop - 1}: a boundary inside a stage cannot round as a cut yet"
+            )
+        edges = _ROUND_AS | engrams | {0, config.num_hidden_layers}
+        self._v41_enters_inside, self._v41_leaves_inside = first not in edges, stop not in edges
+        if not (self._v41_enters_inside or self._v41_leaves_inside):
+            return
+        if not _HC_FUSED or (_HC_ROWS and not _EDGE_ROWS):
+            raise ValueError(
+                "VLLM_V41_PP_ROUND_AS needs VLLM_V41_HC_FUSED=1, and VLLM_V41_EDGE_ROWS=1 with VLLM_V41_HC_ROWS=1"
+            )
+        logger.info(
+            "VLLM_V41_PP_ROUND_AS=%s: stage of layers %d-%d, the cut before it %s, the cut after it %s.",
+            ",".join(map(str, sorted(_ROUND_AS))), first, stop - 1,
+            "rounds as inside a stage" if self._v41_enters_inside else "stays a cut",
+            "rounds as inside a stage" if self._v41_leaves_inside else "stays a cut",
+        )
+
     def _v41_sends_hidden(self):
         """Whether this stage hands its residual to a next PP stage."""
         return self.end_layer < len(self.layers)
@@ -1627,14 +2103,17 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             following == self.end_layer or following == _PP_BOUNDARY_SIM
         )
 
-    def _hand_off(self, i, hidden, pre):
+    def _hand_off(self, i, hidden, pre, edges: _PrefillRows | None = None):
         """Stage boundary after layer i (expanded residual and collapse weights).
 
+        With ``edges`` only this rank's rows of the residual are current.
         Returns the next stage's inputs at a real boundary, else None.
         """
         assert hidden.dtype == pre.dtype == torch.float32
         tap = self.pp_boundary_tap
         if tap is not None and not torch.cuda.is_current_stream_capturing():
+            if edges is not None:
+                raise RuntimeError("VLLM_V41_EDGE_ROWS=1 excludes a stage boundary tap")
             tap(hidden, pre)
         if i + 1 < self.end_layer:
             return None
@@ -1646,7 +2125,14 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             # onto the residual here, by the call that layer itself makes when
             # it is on this stage (the second lookup of the forward, after
             # layer 1's). A profile forward (no metadata) hashed nothing.
-            hidden = self.tail_engram(hidden, self.engram_io, self._v41_shared.valid)
+            if edges is not None:
+                hidden = self.tail_engram(
+                    hidden, self.engram_io, self._v41_shared.valid, edges
+                )
+            else:
+                hidden = self.tail_engram(hidden, self.engram_io, self._v41_shared.valid)
+        if edges is not None:
+            hidden = edges.complete(hidden)
         tensors = {"hidden": hidden, "pre": pre.contiguous()}
         tensors.update(self._send_extras(hidden.shape[0], hidden.device))
         if tuple(tensors) != self.stage.sends:
@@ -1685,6 +2171,13 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                     f"{tuple(rows.shape)} / {tuple(keys.shape)} for {tokens} rows"
                 )
             extras["kv_rows"], extras["index_keys"] = rows.contiguous(), keys.contiguous()
+        if plan.sends_engram is not None:
+            channel = tuple(self.config.engram_layer_ids).index(plan.sends_engram)
+            extras["engram_rows"] = (
+                self.engram_io.runtime.packed(channel, tokens)
+                if self._v41_has_metadata
+                else torch.zeros((tokens, ENGRAM_ROW_WORDS), dtype=torch.int32, device=device)
+            )
         return extras
 
     def _receive_extras(self, intermediate_tensors, positions, valid, metadata):
@@ -1698,7 +2191,11 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         plan = self.stage
         tokens = positions.numel()
         source = plan.mirror_source
-        if source is None or metadata is None:
+        if metadata is None:
+            return
+        if "engram_rows" in plan.receives:
+            self.engram_io.runtime.hand(intermediate_tensors["engram_rows"])
+        if source is None:
             return
         store = self._v41_shared.store
         rows, keys = intermediate_tensors["kv_rows"], intermediate_tensors["index_keys"]
@@ -1719,6 +2216,10 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         store.insert_compressed(source, rows, positions, valid)
         if tokens > 8:
             store.stage(source, positions)
+        if plan.export_source == source:
+            # The next stage mirrors the same source. The received buffer is
+            # filled again by the next step while this send may be under way.
+            self._v41_shared.export = rows.clone(), keys.clone()
 
     def _forward_reference(self, hidden, positions, pre, metadata, valid, auxiliary):
         skip = getattr(self, "_v41_skip_layer", None)
@@ -1727,6 +2228,8 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 return self._prefill_skipped(hidden, auxiliary, i, pre)
             layer = self.layers[i]
             if layer.engram is not None and metadata is not None:
+                if self.start_side is not None:
+                    self.start_side.join()  # the rows it asked for are read here
                 hidden = layer.engram(hidden, self.engram_io, valid)
             if i in self.aux_hidden_state_layers:
                 auxiliary.append(hidden.mean(1).mul_(2.0**-6).half())
@@ -1739,6 +2242,13 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         return collapse_hc(hidden, pre, self.norm.weight)
 
     def _forward_fused(self, hidden, positions, pre, metadata, valid, auxiliary):
+        return run_to_end(
+            self._fused_parts(hidden, positions, pre, metadata, valid, auxiliary, None)
+        )
+
+    def _fused_parts(
+        self, hidden, positions, pre, metadata, valid, auxiliary, halves: bool | None
+    ):
         # Each sublayer boundary is one fused transition (in-place expand, the
         # next sublayer's mixes, delayed collapse). A boundary falls back to the
         # reference mixes/collapse when Engram rewrites the residual, and at a
@@ -1764,20 +2274,36 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             from vllm.model_executor.kernels.v41_push_hc6 import owner
 
             push = owner()
-            transition = push.transition
-        if _HC_ROWS and metadata is not None and skip is None:
-            rows = _PrefillRows.for_stage(start, end, hidden.shape[0])
+            transition = partial(six_rows.settle, push) if envs.VLLM_V41_SETTLE6 else push.transition
+        edges = None
+        if _HC_ROWS and metadata is not None and (skip is None or _SKIP_SPLIT):
+            rows = self._stage_rows(hidden.shape[0])
+            edges = rows if _EDGE_ROWS else None
             if rows is not None and any(
                 layer.engram is not None for layer in layers[max(start, 1) + 1 : end]
             ):
                 raise RuntimeError("V41_HC_ROWS would cross another Engram")
+        # From the layer whose first transition keeps only this card's rows to
+        # the stage's last, no sum is read outside those rows.
+        exchange = None if rows is None else _rows_exchange()
+        first_split = max(1, start)
+        # A place to stop lies between two pieces: a layer, or half a layer.
+        done, pieces = 0, 0
+        if halves is not None:
+            pieces = count_pieces(start, end, skip, halves)
+            yield Progress(done, pieces)  # how many there are, before the first
         for i in range(start, end):
             if skip is not None and i > skip:
                 return self._prefill_skipped(hidden, auxiliary, i, pre)
             layer = layers[i]
             _tmark("engram", hidden.shape[0])
             if layer.engram is not None and metadata is not None:
-                hidden = layer.engram(hidden, self.engram_io, valid)
+                if self.start_side is not None:
+                    self.start_side.join()  # the rows it asked for are read here
+                if edges is not None:
+                    hidden = layer.engram(hidden, self.engram_io, valid, edges)
+                else:
+                    hidden = layer.engram(hidden, self.engram_io, valid)
                 state = None
             _tmark("hc_pre", hidden.shape[0])
             if i in self.aux_hidden_state_layers:
@@ -1785,24 +2311,42 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                     auxiliary.append(rows.auxiliary(hidden))
                 else:
                     auxiliary.append(hidden.mean(1).mul_(2.0**-6).half())
-            if state is None:
+            if state is not None:
+                inputs, attn_mix = state
+            elif i == start and self._v41_enters_inside:
+                enter = _mix_as_inside if edges is None else edges.first_mix_as_inside
+                inputs, attn_mix = enter(
+                    hidden, pre, layer.attn_norm.weight,
+                    layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base,
+                )
+            elif edges is not None:
+                inputs, attn_mix = edges.first_mix(
+                    hidden, pre, layer.attn_norm.weight,
+                    layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base,
+                )
+            else:
                 attn_mix = hc_mixes(
                     hidden, layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base
                 )
                 inputs = collapse_hc(hidden, pre, layer.attn_norm.weight)
-            else:
-                inputs, attn_mix = state
             table = self.compressed_rope if layer.attn.ratio else self.window_rope
-            if push is not None:
+            if exchange is not None and i == first_split:
+                exchange.open(hidden.shape[0])
+            keys_only = _SKIP_KEYS and i == skip
+            if keys_only:
+                y = layer.attn(inputs, positions, table, keys_only=True)
+            elif push is not None:
                 y = layer.attn(inputs, positions, table, local_wo=True)
             else:
                 y = layer.attn(inputs, positions, table)
             if skip is not None and i == skip:
                 # The last KV source's attention wrote its KV; its FFN and
                 # the layers after it feed only skipped rows.
+                if exchange is not None and i >= first_split:
+                    exchange.close(2 * (i - first_split) + (0 if keys_only else 1))
                 return self._prefill_skipped(hidden, auxiliary, i + 1, pre)
             _tmark("hc_mid", hidden.shape[0])
-            if rows is not None and i == max(1, start):
+            if rows is not None and i == (start if edges is not None else max(1, start)):
                 transition = rows.transition
             inputs, ffn_mix = transition(
                 hidden,
@@ -1831,25 +2375,44 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                     )
                     self._v41_gates = gates
                 publish_prefetch_hints(gates, i, inputs)
+            if halves:
+                done += 1
+                _join_expert_writebacks()
+                yield Progress(done, pieces)
             _tmark("ffn(moe+shared)", hidden.shape[0])
             if (
                 push is not None and i + 1 < end and not self._stage_boundary(i)
                 and layers[i + 1].engram is None
             ):
-                y = layer.ffn.experts.forward_partials(inputs, layer.ffn.gate(inputs))
+                y = (
+                    six_rows.partials(layer.ffn, inputs)
+                    if envs.VLLM_V41_SETTLE6
+                    else layer.ffn.experts.forward_partials(inputs, layer.ffn.gate(inputs))
+                )
             else:
                 y = layer.ffn(inputs)
             _tmark("hc_post", hidden.shape[0])
             pre = ffn_mix[0]
+            if exchange is not None and i == end - 1:
+                exchange.close(2 * (end - first_split))
             boundary = self._stage_boundary(i)
             following = layers[i + 1] if i + 1 < end else None
             if boundary:
-                if rows is not None:
+                if i + 1 == end and self._v41_leaves_inside:
+                    if edges is not None:
+                        hidden, pre = edges.close_as_inside(
+                            y, hidden, ffn_mix, layer.ffn_norm.weight
+                        )
+                    else:
+                        _expand_as_inside(y, hidden, ffn_mix, layer.ffn_norm.weight)
+                elif edges is not None:
+                    hidden, pre = edges.close(y, hidden, ffn_mix)
+                elif rows is not None:
                     hidden, pre = rows.finish(y, hidden, ffn_mix)
                 else:
                     hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                 state = None
-                handed = self._hand_off(i, hidden, pre)
+                handed = self._hand_off(i, hidden, pre, edges)
                 if handed is not None:
                     return handed
             elif following is not None and following.engram is None:
@@ -1866,7 +2429,10 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 )
                 state = (inputs, mix)
             elif following is not None:
-                hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
+                if edges is not None:
+                    edges.expand(y, hidden, ffn_mix)
+                else:
+                    hidden = expand_hc(y, hidden, ffn_mix[1], ffn_mix[2], inplace=True)
                 state = None
             else:
                 if rows is not None:
@@ -1879,6 +2445,10 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 if _ATT_T["on"]:
                     _treport(hidden.shape[0])
                 return result
+            if halves is not None:
+                done += 1
+                _join_expert_writebacks()
+                yield Progress(done, pieces)
         raise AssertionError("V4.1 fused forward requires at least one layer")
 
     def _prefill_skipped(self, hidden, auxiliary, first, pre=None):
@@ -1945,7 +2515,9 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
                 f"{MID_PREFILL_SKIP_KNOB}: a skipped chunk's hand-off needs the FP32 residual and collapse "
                 f"weights (got {hidden.dtype} and {None if pre is None else pre.dtype})"
             )
-        tensors = {"hidden": hidden, "pre": torch.full_like(pre, float("nan"))}
+        # Under VLLM_V41_SKIP_SPLIT ``pre`` holds this rank's rows only.
+        mark = pre.new_full((hidden.shape[0], *pre.shape[1:]), float("nan"))
+        tensors = {"hidden": hidden, "pre": mark}
         tensors.update(self._send_extras(hidden.shape[0], hidden.device))
         if tuple(tensors) != self.stage.sends:
             raise RuntimeError(
@@ -1969,8 +2541,14 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
         are NaN then). That is right only if this stage skips the chunk as well; a stage about to compute it
         refuses. One read of one value, on prompt-sized forwards of a stage whose sender can skip, and only with
         the switch on (a decode step is never skipped: 8 rows or fewer are not looked at).
+        VLLM_V41_PP_RUN_AHEAD: the hand-off's header has said whether the sender stopped, so nothing is read.
         """
         hidden, pre = intermediate_tensors["hidden"], intermediate_tensors["pre"]
+        said = (
+            intermediate_tensors.sender_stopped
+            if isinstance(intermediate_tensors, HandedTensors)
+            else None
+        )
         if (
             _MID_PREFILL_SKIP
             and self._v41_prev_skips
@@ -1978,7 +2556,7 @@ class DeepseekV41Model(nn.Module, EagleModelMixin):
             and tokens > 8
             and self._v41_has_metadata
             and not torch.cuda.is_current_stream_capturing()
-            and bool(torch.isnan(pre[0, 0]))
+            and (bool(torch.isnan(pre[0, 0])) if said is None else said)
         ):
             raise RuntimeError(
                 f"{MID_PREFILL_SKIP_KNOB}: the stage before stopped after layer {self._v41_skip_after} on a "
@@ -2172,7 +2750,7 @@ class DeepseekV41ForCausalLM(nn.Module, SupportsEagle3, SupportsPP):
             or not current_platform.is_device_capability(70)
             or vllm_config.model_config.dtype != torch.float16
             or get_tensor_model_parallel_world_size() != 4
-            or p.pipeline_parallel_size not in (1, 2, 3)
+            or p.pipeline_parallel_size not in (1, 2, 3, 5)
             or p.data_parallel_size != 1
             or p.enable_expert_parallel
             or (
@@ -2254,6 +2832,15 @@ class DeepseekV41ForCausalLM(nn.Module, SupportsEagle3, SupportsPP):
             intermediate_tensors=intermediate_tensors,
         )
 
+    def forward_parts(
+        self, input_ids, positions, intermediate_tensors=None, inputs_embeds=None,
+        *, halves: bool,
+    ):
+        """``forward`` with places to stop (DeepseekV41Model.parts)."""
+        return self.model.parts(
+            input_ids, positions, inputs_embeds, intermediate_tensors, halves
+        )
+
     def make_empty_intermediate_tensors(
         self, batch_size: int, dtype: torch.dtype, device: torch.device
     ) -> IntermediateTensors:
@@ -2278,8 +2865,12 @@ class DeepseekV41ForCausalLM(nn.Module, SupportsEagle3, SupportsPP):
             "index_keys": INDEX_KEY_WIDTH,
         }
         for key in self.model.stage.receives[2:]:
-            tensors[key] = torch.zeros(
-                (batch_size, widths[key]), dtype=torch.float16, device=device
+            tensors[key] = (
+                torch.zeros((batch_size, ENGRAM_ROW_WORDS), dtype=torch.int32, device=device)
+                if key == "engram_rows"
+                else torch.zeros(
+                    (batch_size, widths[key]), dtype=torch.float16, device=device
+                )
             )
         return IntermediateTensors(tensors)
 
@@ -2402,6 +2993,8 @@ class DeepseekV41ForCausalLM(nn.Module, SupportsEagle3, SupportsPP):
         if not isinstance(self.lm_head, PPMissingLayer):
             dense_tm.attach_lm_head(self.lm_head)
         self.model.prepare_postload()
+        if envs.VLLM_V41_SETTLE6 or envs.VLLM_V41_ATTEND6 or envs.VLLM_V41_SPLIT_QKV6 or envs.VLLM_V41_ROUTE4:
+            six_rows.prepare(self.model.layers[self.model.start_layer].attn_norm.weight.device)
         if self.v41_multi_seq_slots:
             self.model.v41_init_slots(self.v41_multi_seq_slots)
 

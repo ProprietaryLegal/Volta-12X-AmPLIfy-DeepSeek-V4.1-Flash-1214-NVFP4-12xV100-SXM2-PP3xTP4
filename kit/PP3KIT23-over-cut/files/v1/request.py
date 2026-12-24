@@ -22,6 +22,8 @@ from vllm.v1.engine import (
 )
 from vllm.v1.metrics.stats import PrefillStats
 from vllm.v1.structured_output.request import StructuredOutputRequest
+from vllm.v1.token_i32 import Adopted, TokenRow, as_i32
+from vllm.v1.token_i32 import enabled as token_i32_enabled
 from vllm.v1.utils import ConstantList
 
 if TYPE_CHECKING:
@@ -86,6 +88,7 @@ class Request:
         reasoning_ended: bool | None = None,
         reasoning_parser_kwargs: dict[str, Any] | None = None,
         abort_immediately: bool = False,
+        adopted: Adopted | None = None,
     ) -> None:
         self.request_id = request_id
         self.client_index = client_index
@@ -205,7 +208,17 @@ class Request:
 
         self.prefill_stats: PrefillStats | None = PrefillStats()
 
-        self.block_hashes: list[BlockHash] = []
+        # VLLM_V41_TOKEN_I32: the same tokens as _all_token_ids in one int32
+        # row, and the block hashes an earlier prompt already had; None off.
+        self.token_row: TokenRow | None = None
+        if token_i32_enabled():
+            self.token_row = (
+                TokenRow(as_i32(self._all_token_ids)) if adopted is None else adopted.row
+            )
+
+        self.block_hashes: list[BlockHash] = (
+            [] if adopted is None else adopted.hashes
+        )
         # Store the block hasher without binding self to avoid creating a
         # reference cycle (Request -> partial -> Request) that prevents
         # immediate garbage collection via reference counting.
@@ -228,6 +241,7 @@ class Request:
         cls,
         request: EngineCoreRequest,
         block_hasher: Callable[["Request"], list["BlockHash"]] | None,
+        adopted: Adopted | None = None,
     ) -> "Request":
         return cls(
             request_id=request.request_id,
@@ -248,6 +262,7 @@ class Request:
             reasoning_ended=request.reasoning_ended,
             reasoning_parser_kwargs=request.reasoning_parser_kwargs,
             abort_immediately=request.abort_immediately,
+            adopted=adopted,
         )
 
     def append_output_token_ids(
@@ -257,9 +272,13 @@ class Request:
         if isinstance(token_ids, int):
             self._output_token_ids.append(token_ids)
             self._all_token_ids.append(token_ids)
+            if self.token_row is not None:
+                self.token_row.extend((token_ids,))
         else:
             self._output_token_ids.extend(token_ids)
             self._all_token_ids.extend(token_ids)
+            if self.token_row is not None:
+                self.token_row.extend(token_ids)
 
         self.update_block_hashes()
 

@@ -29,6 +29,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 from vllm.logger import init_logger
+from vllm.v1.token_i32 import TokenIds, as_i32
+from vllm.v1.token_i32 import enabled as token_i32_enabled
 
 from .prefix_token_cache import (
     ENTRIES, KNOB, MIN_REUSE, _PREFIX_RAM, common_prefix_len, copy_ids, store_ids,
@@ -38,13 +40,14 @@ logger = init_logger(__name__)
 
 
 class _Entry:
-    __slots__ = ("text", "spans", "ends", "ids", "marks")
+    __slots__ = ("text", "spans", "ends", "ids", "marks", "i32")
 
     def __init__(self, text: str, spans: tuple, ids: list[int], marks: list[int]):
         self.text = text            # immutable text, separate span snapshot
         self.spans = spans          # ((start, end), ...) of the template's control tokens
         self.ends = [e for _, e in spans]
         self.ids = store_ids(ids)
+        self.i32 = as_i32(ids) if token_i32_enabled() else None  # the ids once more, as one array
         self.marks = marks          # token index of each span's control id
 
 
@@ -97,12 +100,14 @@ class SpanTokenCache:
             if found is not None:
                 key, e, j, continues = found
                 c, t = e.spans[j][0], e.marks[j]
-                head = copy_ids(e.ids, t)
+                head = None if e.i32 is not None else copy_ids(e.ids, t)
                 head_marks = e.marks[:j]
         if found is not None:
             tail = self._prompt_type(text[c:], tuple((s - c, x - c) for s, x in spans[j:]))
             tail_ids, tail_marks = self._encode(tail)
-            if _PREFIX_RAM:
+            if head is None:  # VLLM_V41_TOKEN_I32
+                ids = TokenIds.join(tuple(e.ids), e.i32, t, tail_ids)
+            elif _PREFIX_RAM:
                 head.extend(tail_ids)
                 ids = head
             else:
@@ -118,6 +123,8 @@ class SpanTokenCache:
                     self.stats["tokens_encoded"] += len(ids) - t
                 return ids, t, new
         ids, marks = self._encode(prompt)
+        if token_i32_enabled():
+            ids = TokenIds(ids, as_i32(ids))
         if max_length is not None and len(ids) > max_length:
             # today's call with its own truncation; not stored (the result is not this prompt's ids)
             ids = list(full_call())

@@ -3,6 +3,26 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-24: eighth release, every kernel and every hand-off gone over again; before and after
+
+Kit `PP3KIT23-over-cut` is re-cut a third time under the same name: 176 `MANIFEST` rows, 117
+published. The work asked three questions of the whole engine: which rows are computed that nobody reads, which launches can
+become one, and what a copy between cards takes from the work beside it. New are kernels for the drafter, its picks and the
+check of its guesses; four-card sums that give each card only its own rows; hand-offs between boards without NCCL's kernels;
+prompt token ids as one array from the web server to the cards; and long reads cut into parts, so that chats which write go on beside them.
+The speed tables and the picture of writing beside a read were taken on the cut before this one (175 rows), with every switch the same; the cut published here adds three cures (kit README, "Three faults cured at the end") and passed the same qualification.
+No change alters a greedy answer, and the one that changes sampled words leaves their chances as they were. The kit that serves repeated its seven long reference answers token for token when it was qualified. New
+sources are under the kit's `lib/`; the switch table with what serves is in its
+[README](kit/PP3KIT23-over-cut/README.md), "The third re-cut".
+
+The speed tables, the cell page and the pictures are re-measured with the same bench (2026-12-24). Against the
+tables of 2026-12-20, cell for cell, one request: writing +27.2 to +39.3 %, reading +16.9 to +33.3 %. In a separate test with the
+same cards, power and clocks (23 and 24 December), the first word of a follow-up in a chat of 131,072 tokens: 0.76 -> 0.52 s for 1,024 new
+tokens, 1.41 -> 1.00 s for 4,096; energy for the same requests -23.7 %. A 128,000-token read beside two chats that write takes 18.6 s, before 23.6, and their longest pause fell from
+about 1.09 to 0.09 s (one switch off and on in one server). Eight chats of 524,272 tokens each fit at once: the fullest card used 30,593 of the 31,998 MiB we allow it, at 75 C at most. Two known limits are on the kit's page. `tools/speed_tables.py` now also
+draws the before-and-after pictures, and marks cells whose requests were read in turn. What was tried and lost is in the
+research hub's [list of failures](https://github.com/ProprietaryLegal/volta-v100-research/blob/main/optimizations/what-did-not-work.md).
+
 ## 2026-12-20: seventh release, kit 23 re-cut with twelve more switches; new speed tables
 
 Kit `PP3KIT23-over-cut` was re-cut twice under the same name and the published copy follows it: 92 `MANIFEST` rows, 67

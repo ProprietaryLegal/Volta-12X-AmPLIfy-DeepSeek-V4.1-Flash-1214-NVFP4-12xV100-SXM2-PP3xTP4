@@ -195,10 +195,44 @@ def _k23_pick6(logits, bias, probs, ids):
     tl.store(ids + t * 6 + k, chosen, k < 6)
 
 
-def route_topk(logits, bias, top_k=6, scale=1.5, prune=None, fast=None):
+@triton.jit
+def _live_pick6(logits, bias, tokens, drafts, probs, ids, DEAD: tl.constexpr):
+    """_k23_pick6, but a dead draft's row takes row 0's route (live_rows.py)."""
+    t = tl.program_id(0)
+    dead = (tl.load(tokens + t) == DEAD) & (tl.load(drafts) != 0) & (t > 0)
+    r = tl.where(dead, 0, t)
+    e = tl.arange(0, 512)
+    valid = e < 384
+    g = tl.load(logits + r * 384 + e, valid, 0.0)
+    soft = tl.where(g > 20.0, g, tl.log(1.0 + tl.exp(tl.minimum(g, 20.0))))
+    score = tl.sqrt(soft)
+    key = tl.where(valid, score + tl.load(bias + e, valid, 0.0), float("-inf"))
+    bits = key.to(tl.int32, bitcast=True)
+    ordered = tl.where(bits >= 0, bits, bits ^ 0x7FFFFFFF)
+    packed = (ordered.to(tl.int64) << 32) | (511 - e).to(tl.int64)
+    k = tl.arange(0, 8)
+    chosen = tl.zeros((8,), tl.int32)
+    for j in tl.static_range(6):
+        best = tl.max(packed, 0)
+        idx = 511 - (best & 0xFFFFFFFF).to(tl.int32)
+        packed = tl.where(e == idx, -(2**63), packed)
+        chosen = tl.where(k == j, idx, chosen)
+    # One gather avoids six 512-lane reductions. Keep the packed tie
+    # break, the FP32 softplus expression and the eight-lane sum.
+    raw = tl.load(logits + r * 384 + chosen)
+    v = tl.where(raw > 20.0, raw, tl.log(1.0 + tl.exp(tl.minimum(raw, 20.0))))
+    values = tl.where(k < 6, tl.sqrt(v), 0.0)
+    total = tl.sum(values, 0)
+    out = values / (total + 1e-20) * 1.5
+    tl.store(probs + t * 6 + k, out, k < 6)
+    tl.store(ids + t * 6 + k, chosen, k < 6)
+
+
+def route_topk(logits, bias, top_k=6, scale=1.5, prune=None, fast=None, live=None):
     """`prune`: an expert_topp.Rule applied to every row, or None.
 
     `fast` (default VLLM_V41_ROUTE_FAST) returns int32 ids from _route_fast.
+    `live`: a live_rows.LiveRows, for the target's six-row steps, or None.
     """
     tokens, experts = logits.shape
     if logits.dtype != torch.float32 or bias.dtype != torch.float32 or top_k > 8:
@@ -221,7 +255,20 @@ def route_topk(logits, bias, top_k=6, scale=1.5, prune=None, fast=None):
         and prune is None
         and _FAST_WARPS == 4
     ):
-        _k23_pick6[(tokens,)](logits.contiguous(), bias, probs, ids, num_warps=4)
+        if envs.VLLM_V41_SLIM_ROUTE6:
+            from vllm.model_executor.kernels.v41slimr_bind import pick6
+
+            rows = None if live is None else (live.input_ids, live.drafts, live.dead)
+            pick6(logits.contiguous(), bias, rows, probs, ids)
+        elif live is None:
+            _k23_pick6[(tokens,)](logits.contiguous(), bias, probs, ids, num_warps=4)
+        else:
+            _live_pick6[(tokens,)](
+                logits.contiguous(), bias, live.input_ids, live.drafts, probs, ids,
+                DEAD=live.dead, num_warps=4,
+            )
+    elif live is not None and tokens == 6:
+        raise ValueError("VLLM_V41_LIVE_ROWS needs VLLM_V41_ROUTE6 and ROUTE_FAST")
     elif tokens:
         kernel = _route_fast if fast else _route
         kernel[(tokens,)](

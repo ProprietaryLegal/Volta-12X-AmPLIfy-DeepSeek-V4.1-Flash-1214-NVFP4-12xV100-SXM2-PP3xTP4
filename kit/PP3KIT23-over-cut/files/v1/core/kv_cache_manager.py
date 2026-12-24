@@ -272,9 +272,10 @@ class KVCacheManager:
         # The blocks of the pool hit are not the blocks of a shorter hit (a
         # sliding-window group returns only the blocks of its last window), so
         # look the shorter hit up. One more grain, because an EAGLE group
-        # matches one block past the hit and drops it.
+        # matches one block past the hit and drops it; a prompt that ends less
+        # than a grain past the hit has no such block to look up.
         blocks, served = self.coordinator.find_longest_cache_hit(
-            request.block_hashes, hit + grain
+            request.block_hashes, min(hit + grain, request.num_tokens - 1)
         )
         if served != hit:
             return None, 0, slots.snapshot_unserved(request)
@@ -537,6 +538,8 @@ class KVCacheManager:
         request.partial_prefix_entry = None
         slots = self.v41_multi_seq_slots
         store_on = slots is not None and slots.store is not None
+        if slots is not None:
+            slots.forget_lookup(request.request_id)  # one not admitted
         if store_on:
             request.v41_store_hit = None
             request.v41_store_restore = None

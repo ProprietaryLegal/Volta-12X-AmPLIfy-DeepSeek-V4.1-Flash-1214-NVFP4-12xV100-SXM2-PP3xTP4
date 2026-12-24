@@ -31,7 +31,12 @@ else:
         )
 torch.ops.load_library(str(path))
 _expand_norm = torch.ops.v41mhc.expand_norm.default
-_coefficient_partials = torch.ops.v41mhc.coefficient_partials.default
+if envs.VLLM_V41_HC_FOLD:
+    from vllm.model_executor.kernels.v41_layer_sums import (
+        coefficient_partials as _coefficient_partials,
+    )
+else:
+    _coefficient_partials = torch.ops.v41mhc.coefficient_partials.default
 
 
 def _check_mix_input(

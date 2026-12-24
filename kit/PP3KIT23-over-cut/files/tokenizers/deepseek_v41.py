@@ -7,7 +7,7 @@ import copy
 from transformers import PreTrainedTokenizerFast
 
 from vllm import envs
-from vllm.third_party.deepseek_v41 import encoding_1214
+from vllm.third_party.deepseek_v41 import encoding_1214, encoding_1214_lean
 from vllm.third_party.deepseek_v41.encoding import encode_messages
 
 from .hf import HfTokenizer, get_cached_tokenizer
@@ -23,8 +23,29 @@ from .protocol import TokenizerLike
 # (the batched __call__ below) rather than encoding the text the 1017 way. Read once at import.
 ENCODING_1214 = envs.VLLM_V41_ENCODING_1214
 Prompt1214 = encoding_1214._Prompt
+# VLLM_V41_FRONT_LEAN (default off): the same prompt and ids, the chat's text copied once (encoding_1214_lean.py).
+# Read once at import.
+FRONT_LEAN = envs.VLLM_V41_FRONT_LEAN
 
 _ENCODE_DEFAULTS = {"text_pair": None, "padding": False, "stride": 0, "return_tensors": None}
+
+
+_LITERAL: dict[int, tuple] = {}  # VLLM_V41_FRONT_LEAN: id(backend) -> (backend, plain tokenizer, control ids)
+
+
+def _literal_tokenizer(backend):
+    """encoding_1214._literal_tokenizer of a server's tokenizer. Its key asks the backend for its whole added-token
+    table on every call (about 1 ms); a server never adds a token after its start, so VLLM_V41_FRONT_LEAN asks once."""
+    if FRONT_LEAN and (known := _LITERAL.get(id(backend))) is not None:
+        return known[1:]
+    plain, special_ids = encoding_1214._literal_tokenizer(
+        backend,
+        backend.get_vocab_size(with_added_tokens=False),
+        len(backend.get_added_tokens_decoder()),
+    )
+    if FRONT_LEAN:
+        _LITERAL[id(backend)] = (backend, plain, special_ids)  # holding the backend keeps its id its own
+    return plain, special_ids
 
 
 def encode_1214_with_marks(prompt, tokenizer):
@@ -34,11 +55,7 @@ def encode_1214_with_marks(prompt, tokenizer):
     if not isinstance(prompt, Prompt1214):
         raise TypeError("encode_1214_with_marks needs the intact prompt from the 1214 encoder")
     backend = tokenizer.backend_tokenizer
-    plain, special_ids = encoding_1214._literal_tokenizer(
-        backend,
-        backend.get_vocab_size(with_added_tokens=False),
-        len(backend.get_added_tokens_decoder()),
-    )
+    plain, special_ids = _literal_tokenizer(backend)
     ids: list[int] = []
     marks: list[int] = []
     cursor = 0
@@ -76,7 +93,10 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
 
     class _DeepseekV41Tokenizer(tokenizer.__class__):  # type: ignore
         def apply_chat_template(self, messages, tools=None, **kwargs):
-            conversation = copy.deepcopy(kwargs.get("conversation", messages))
+            conversation = kwargs.get("conversation", messages)
+            # the lean encoder never changes the messages; only the list itself gets a system message below
+            lean = FRONT_LEAN and ENCODING_1214
+            conversation = list(conversation) if lean else copy.deepcopy(conversation)
             for message in conversation:
                 _text_only(message.get("content"))
                 _text_only(message.get("content_blocks"))
@@ -92,7 +112,8 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
                 effort = 75
             elif effort == "xhigh":
                 effort = 100
-            prompt = (encoding_1214.encode_messages if ENCODING_1214 else encode_messages)(
+            encode = encoding_1214.encode_messages if ENCODING_1214 else encode_messages
+            prompt = (encoding_1214_lean.encode_messages if lean else encode)(
                 conversation,
                 thinking_mode="thinking" if thinking else "chat",
                 drop_thinking=kwargs.get("drop_thinking", True),

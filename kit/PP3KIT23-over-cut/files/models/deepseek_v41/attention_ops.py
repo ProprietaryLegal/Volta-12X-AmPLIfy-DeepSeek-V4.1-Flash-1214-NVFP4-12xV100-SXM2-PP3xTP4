@@ -9,6 +9,7 @@ import torch
 import vllm.envs as envs
 from vllm.models.deepseek_v4.common.ops.sparse_prefill_bmm import attend_gathered_keys
 from vllm.models.deepseek_v41 import prefill_fused_attn as _prefill_fused
+from vllm.models.deepseek_v41 import run_ahead
 from vllm.triton_utils import tl, triton
 
 
@@ -922,6 +923,14 @@ if _SCORE_PUSH6:
     from vllm.model_executor.kernels import v41decode
 
     v41decode.load()
+_INDEX_OWN6 = envs.VLLM_V41_INDEX_OWN6
+if _INDEX_OWN6:
+    # Its scores are SCORE_PUSH6's and its choice INDEX_SELECT's: what those need, it needs.
+    if not (_SCORE_PUSH6 and envs.VLLM_V41_INDEX_SELECT):
+        raise ValueError("VLLM_V41_INDEX_OWN6 requires SCORE_PUSH6 and INDEX_SELECT")
+    from vllm.model_executor.kernels import v41index_bind
+
+    v41index_bind._library()  # a missing or changed library stops the boot
 
 
 _CUDA_INDEX = {}
@@ -995,6 +1004,8 @@ def select_packed_positions(
                 tokens, keys.shape[0], dtype=torch.float16, device=q.device
             )
         push = _SCORE_PUSH6 and live and tokens == 6 and heads == 8
+        if _INDEX_OWN6 and push and top_k == 512:
+            return index_tiled.own6(bank, q, weights, keys, positions, valid_tokens, ratio)
         if push:
             scores = index_tiled.push6(bank, q, weights, keys, positions, ratio)
         elif _INDEX_TILED:
@@ -1055,7 +1066,7 @@ def select_packed_positions(
     if _INDEX_TILED and index_tiled._TC:
         # VLLM_V41_INDEX_TC: a prompt step is where Python runs; read the decode scorer's counters here.
         index_tiled.tc_report()
-    end = int(positions[-1].item() + 1) // ratio
+    end = run_ahead.end_position(positions) // ratio
     # At least top_k rows: a fixed result width (no per-length recompiles).
     fp16 = torch.empty(max(end, top_k), 128, dtype=torch.float16, device=q.device)
     _unpack_index_keys[(triton.cdiv(fp16.shape[0], 64),)](
@@ -1111,6 +1122,7 @@ def _select_fused(
     q, weights, keys, live, positions, valid_tokens, ratio, all_reduce, top_k
 ):
     """indexer1103 prefill: index_fuse.select with today's all-reduce tile."""
+    from vllm.model_executor.kernels import v41_index_push
     from vllm.models.deepseek_v41.index_topk import index_topk
 
     if torch.cuda.is_current_stream_capturing():
@@ -1133,6 +1145,8 @@ def _select_fused(
         index_topk=index_topk,
         side=_on_side_stream if overlap else None,
         join=(lambda: _join_side_stream(q.device)) if overlap else None,
+        # Its scorer adds the heads in the ilp4 order only.
+        push=v41_index_push.active() if _INDEX_FUSE.name == "ilp4" else None,
     )
 
 

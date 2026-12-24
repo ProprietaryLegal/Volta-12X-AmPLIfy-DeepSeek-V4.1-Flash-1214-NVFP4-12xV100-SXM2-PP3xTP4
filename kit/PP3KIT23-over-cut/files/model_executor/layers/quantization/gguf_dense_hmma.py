@@ -206,11 +206,9 @@ def restore_and_apply(
     )
     cached = None
     if prompt_cache.ENABLED and rows.shape[0] > 64:
-        half = prompt_cache.pair(
-            rows, codes, high, scale, fmt, k, n, weight, stats
-        )
-        if half is not None:
-            torch.mm(rows, half, out=output)
+        if prompt_cache.pair(
+            rows, output, codes, high, scale, fmt, k, n, weight, stats
+        ):
             return
         cached = prompt_cache.packed(codes, high, scale, fmt, k, n, weight, stats)
     if cached is None:

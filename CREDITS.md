@@ -63,6 +63,18 @@ The 1017 build (until 2026-12-16):
     [#1280](https://github.com/1CatAI/1Cat-vLLM/pull/1280), prompt-read work carried in the engine's patch series.
   - **kezboard233**: [#1157](https://github.com/1CatAI/1Cat-vLLM/pull/1157) (merged 2026-11-10), the native
     block-scale QPN8 GEMM, read for the kernel research.
+  - Since December 2026 the project's repository is named 1CatRT. Read for the third re-cut of kit 23 (states read on
+    2026-12-23): **yangzhuxinyzx**, [#1588](https://github.com/1CatAI/1Cat-vLLM/pull/1588) (merged 2026-11-21), whose
+    register-resident mHC kernel ours is adapted from; **Peuqui**, [#2063](https://github.com/1CatAI/1Cat-vLLM/pull/2063)
+    (merged 2026-12-23), the idea of tensor cores for block FP8 from two rows on, used in the drafter's kernels (no code
+    copied); **Leonccaa**, [#1974](https://github.com/1CatAI/1Cat-vLLM/pull/1974) and
+    [#2018](https://github.com/1CatAI/1Cat-vLLM/pull/2018), two faults in a card-to-card gather that we checked our own
+    sums and gathers for (absent); **Jozkah**, [#2140](https://github.com/1CatAI/1Cat-vLLM/pull/2140) (open), prompt kernels
+    for NVFP4 experts, read and not used.
+  - The rule by which a sampled guess is kept (`MAX_COUPLING`): speculative sampling, Leviathan et al.
+    ([arXiv 2211.17192](https://arxiv.org/abs/2211.17192)) and Chen et al. ([arXiv 2302.01318](https://arxiv.org/abs/2302.01318)); the
+    kernels are our own.
+  - The engine's push all-reduce (`custom_all_reduce.cuh`, Apache-2.0): the flag and fence order our exchange kernels follow.
   - Every author Volta sPLIt credits for its patch series: see its
     [CREDITS.md](https://github.com/ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4/blob/main/CREDITS.md).
 - **Dennis Vertzyas** ([dnv2003/v100-skinny](https://github.com/dnv2003/v100-skinny), MIT kernels and docs,
@@ -81,7 +93,12 @@ The 1017 build (until 2026-12-16):
   [#67153](https://github.com/vllm-project/vllm/pull/67153) with the docstring of
   [#68780](https://github.com/vllm-project/vllm/pull/68780), as carried to 1Cat-vLLM in
   [#1824](https://github.com/1CatAI/1Cat-vLLM/pull/1824).
-- **NVIDIA** NCCL and the CUDA toolkit: the four-card sums and the hand-off probes.
+- **NVIDIA** NCCL and the CUDA toolkit: the four-card sums and the hand-off probes. The order in which NCCL adds
+  (`device/all_reduce.h`, BSD-3) is reproduced by `ROWS_EXCHANGE`; no NCCL code is copied.
+- **potatoesndbacon** ([maya-volta-deepseek](https://github.com/potatoesndbacon/maya-volta-deepseek), MIT): the idea of one
+  kernel for the push sum and the mHC step after it (`HC_ONE`), the start of `PUSH_HC6` and `SETTLE6`; own code and own order of sums.
+- **FBR-ROM** ([FBR-RAM-Downloader](https://github.com/FBR-ROM/FBR-RAM-Downloader), MIT): the memory clock agent used on the
+  cards; not part of this repository.
 
 ## Our earlier builds
 

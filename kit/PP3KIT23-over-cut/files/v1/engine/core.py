@@ -50,6 +50,7 @@ from vllm.v1.core.kv_cache_utils import (
     init_none_hash,
     resolve_kv_cache_block_sizes,
 )
+from vllm.v1.core.sched import v41_read_slices as read_slices
 from vllm.v1.core.sched.interface import PauseState, SchedulerInterface
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.engine import (
@@ -81,6 +82,8 @@ from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
 from vllm.v1.structured_output import StructuredOutputManager
+from vllm.v1.token_i32 import ChainCache
+from vllm.v1.token_i32 import enabled as token_i32_enabled
 from vllm.v1.utils import IterationDetails, compute_iteration_details
 from vllm.version import __version__ as VLLM_VERSION
 
@@ -448,12 +451,14 @@ class EngineCore:
             self.request_block_hasher = get_request_block_hasher(
                 hash_block_size, caching_hash_fn
             )
+        self._v41_chains = ChainCache(hash_block_size) if token_i32_enabled() else None
 
         self.step_fn = (
             self.step if self.batch_queue is None else self.step_with_batch_queue
         )
         self.async_scheduling = vllm_config.scheduler_config.async_scheduling
         self._init_v41_loop_switches()
+        self._init_v41_read_slices()
 
         self.aborts_queue = queue.Queue[list[str]]()
 
@@ -845,6 +850,74 @@ class EngineCore:
                     profile_update_draft_ms,
                     draft_token_ids is not None,
                 )
+
+    # -- VLLM_V41_READ_SLICES (v1/core/sched/v41_read_slices.py) ------------
+    def _init_v41_read_slices(self) -> None:
+        """With the switch on every step is asked for first. The queue then
+        holds the writing chats' rounds and two parts of prompt chunks, more
+        than one step a pipeline stage; its length is the order's to limit."""
+        if getattr(self.scheduler, "_v41_slices", None) is None:
+            return
+        if self.batch_queue is None or self.is_ec_consumer is False or self.is_pooling_model:
+            raise ValueError(f"{read_slices.KNOB} needs pipeline parallelism and a text model")
+        self.batch_queue = deque()
+        self.step_fn = self.step_with_read_slices
+
+    def step_with_read_slices(self) -> tuple[dict[int, EngineCoreOutputs] | None, bool]:
+        """One step of the order: today's while no prompt is cut, else the
+        round, the part or the empty step that is due, or the oldest answer."""
+        batch_queue = self.batch_queue
+        assert batch_queue is not None
+        if not self.scheduler.has_requests():
+            return self._v41_take_answer() if batch_queue else (None, False)
+        choice = self.scheduler.v41_next_turn()
+        if isinstance(choice, read_slices.Today):
+            return self.step_with_batch_queue()
+        if isinstance(choice, read_slices.Wait):
+            return self._v41_take_answer()
+        scheduler_output = self.scheduler.schedule()
+        if scheduler_output.pending_structured_output_tokens:
+            raise RuntimeError(
+                f"{read_slices.KNOB}: a step waits for the grammar of an unanswered one, but a "
+                "chat has one step in flight"
+            )
+        with self.log_error_detail(scheduler_output):
+            exec_future = self.model_executor.execute_model(scheduler_output, non_block=True)
+        answered, samples = self.scheduler.v41_answer_of(scheduler_output)
+        if samples:
+            self._fill_structured_output_drafts(answered)
+            future = self.model_executor.sample_tokens(
+                self.scheduler.get_grammar_bitmask(answered), non_block=True
+            )
+        else:
+            future = cast(Future[ModelRunnerOutput], exec_future)
+        batch_queue.appendleft((future, answered, exec_future))
+        return None, True
+
+    def _v41_take_answer(self) -> tuple[dict[int, EngineCoreOutputs], bool]:
+        """Wait for the oldest step's answer and apply it."""
+        batch_queue = self.batch_queue
+        if not batch_queue:
+            raise read_slices.Fault(f"{read_slices.KNOB}: waits for an answer, no step is in flight")
+        future, scheduler_output, exec_future = batch_queue.pop()
+        with (
+            self.log_error_detail(scheduler_output),
+            self.log_iteration_details(scheduler_output),
+        ):
+            model_output = future.result()
+            if model_output is None:
+                exec_future.result()  # raises what execute_model raised
+                raise RuntimeError("unexpected error")
+        self._v41_token_step_answered = scheduler_output.total_num_scheduled_tokens > 0
+        self._process_aborts_queue()
+        outputs = self.scheduler.update_from_output(scheduler_output, model_output)
+        if model_output.v41_multi_seq_drafts is not None:
+            self.scheduler.update_draft_token_ids(model_output.v41_multi_seq_drafts)
+        elif self.use_spec_decode and self._v41_token_step_answered:
+            raise RuntimeError(
+                "VLLM_V41_MULTI_SEQ: a token-bearing step returned no v41_multi_seq_drafts"
+            )
+        return outputs, True
 
     def _v41_spacing_step_ahead(self, scheduler_output: SchedulerOutput) -> bool:
         """VLLM_V41_PP_EMPTY_AHEAD: whether the empty step just queued lets
@@ -1388,7 +1461,22 @@ class EngineCore:
                 request.mm_features
             )
 
-        req = Request.from_engine_core_request(request, self.request_block_hasher)
+        if self._v41_chains is not None and request.prompt_i32 is not None:
+            # VLLM_V41_TOKEN_I32: the ids came as one array; a chat that comes
+            # back takes over the hashes of the prompt it continues.
+            chains = self._v41_chains
+            adopted, continues = chains.adopt(
+                request.prompt_i32, request.cache_salt, chains.plain(request)
+            )
+            request.prompt_token_ids = adopted.tokens
+            request.prompt_i32 = None
+            req = Request.from_engine_core_request(
+                request, self.request_block_hasher, adopted
+            )
+            if chains.plain(request) and self.request_block_hasher is not None:
+                chains.store(adopted, request.cache_salt, req.block_hashes, continues)
+        else:
+            req = Request.from_engine_core_request(request, self.request_block_hasher)
         if req.use_structured_output:
             # Note on thread safety: no race condition.
             # `grammar_init` is only invoked in input processing thread. For

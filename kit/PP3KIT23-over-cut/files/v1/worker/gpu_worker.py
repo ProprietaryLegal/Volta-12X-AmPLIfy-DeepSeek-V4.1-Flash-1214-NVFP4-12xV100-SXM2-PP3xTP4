@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """A GPU worker class."""
 
+import dataclasses
 import gc
 import os
 from collections.abc import Callable
@@ -76,6 +77,7 @@ from vllm.v1.worker.gpu.v41_pp_handoff import (
     handoff_options,
     lean_handoff_enabled,
 )
+from vllm.v1.worker import v41_worker_core
 from vllm.v1.worker.utils import is_residual_scattered_for_sp
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 from vllm.v1.worker.workspace import init_workspace_manager
@@ -88,6 +90,7 @@ logger = init_logger(__name__)
 
 if TYPE_CHECKING:
     from vllm.model_executor.model_loader.tensorizer import TensorizerConfig
+    from vllm.v1.worker.gpu.v41_read_lane import ReadLane
     from vllm.v1.worker.gpu_model_runner import GPUModelRunner
 
 
@@ -202,7 +205,7 @@ class Worker(WorkerBase):
             os.environ.get(V41_LEAN_HANDOFF_SWITCH)
         )
         self._v41_handoff_options = handoff_options(self._v41_lean_enabled)
-        self._v41_lean_handoff: LeanHandoff | None = None
+        self._v41_lean_handoff: LeanHandoff | ReadLane | None = None
         self._v41_lean_used = False
         self._ple_offload_worker_handle: Any | None = None
         self._ple_offload_spawn_config: VllmConfig | None = None
@@ -430,6 +433,9 @@ class Worker(WorkerBase):
 
     @instrument(span_name="Init device")
     def init_device(self):
+        if envs.VLLM_V41_WORKER_CORE:
+            # Refused here, before the weights, on a machine with too few cores.
+            v41_worker_core.core_of(self.rank, self.parallel_config.world_size)
         if self._v41_lean_enabled:
             config = self.parallel_config
             if (
@@ -437,7 +443,7 @@ class Worker(WorkerBase):
                 or not current_platform.is_cuda()
                 or not current_platform.is_device_capability((7, 0))
                 or config.distributed_executor_backend != "mp"
-                or config.pipeline_parallel_size not in (2, 3)
+                or config.pipeline_parallel_size not in (2, 3, 5)
                 or config.enable_dbo
                 or config.ubatch_size > 1
                 or config.data_parallel_size != 1
@@ -472,13 +478,26 @@ class Worker(WorkerBase):
 
                 # DP_LOCAL_RANK * TP_PP_WORLD_SIZE + TP_LOCAL_RANK
                 self.local_rank += dp_local_rank * tp_pp_world_size
+                cards = self.parallel_config.local_world_size
+                if self.parallel_config.data_parallel_size == 1:
+                    # A V4.1 layout may seat two workers on one card. From
+                    # here on local_rank names the card, not the process.
+                    from vllm.models.deepseek_v41.contract import worker_seats
+
+                    seats = worker_seats(
+                        self.parallel_config.pipeline_parallel_size,
+                        self.parallel_config.tensor_parallel_size,
+                    )
+                    if any(seat.shared for seat in seats):
+                        cards = len({seat.card for seat in seats})
+                        self.local_rank = seats[self.local_rank].card
                 assert self.local_rank < torch.accelerator.device_count(), (
                     f"DP adjusted local rank {self.local_rank} is out of bounds. "
                 )
                 visible_device_count = (
                     torch.accelerator.device_count() if torch.cuda.is_available() else 0
                 )
-                assert self.parallel_config.local_world_size <= visible_device_count, (
+                assert cards <= visible_device_count, (
                     f"local_world_size ({self.parallel_config.local_world_size}) must "
                     f"be less than or equal to the number of visible devices "
                     f"({visible_device_count})."
@@ -486,6 +505,10 @@ class Worker(WorkerBase):
 
             self.device = torch.device(f"cuda:{self.local_rank}")
             torch.accelerator.set_device_index(self.device)
+            if envs.VLLM_V41_ONE_SPLIT:
+                from vllm.v1.worker.gpu.v41_one_split import one_split
+
+                one_split(self.device, self.rank, self.parallel_config)
 
             current_platform.check_if_supports_dtype(self.model_config.dtype)
 
@@ -588,15 +611,27 @@ class Worker(WorkerBase):
         if not isinstance(model, DeepseekV41ForCausalLM):
             raise ValueError(f"{V41_LEAN_HANDOFF_SWITCH} requires DeepSeek V4.1")
         pp, tp = get_pp_group(), get_tp_group()
-        self._v41_lean_handoff = LeanHandoff(
+        slices = envs.VLLM_V41_READ_SLICES != "0"
+        handoff: LeanHandoff | ReadLane = LeanHandoff(
             pp,
             tp,
             model.model.stage,
             self.device,
             model.config.hidden_size,
             self.scheduler_config.max_num_batched_tokens,
-            options=self._v41_handoff_options,
+            options=dataclasses.replace(self._v41_handoff_options, chunks_apart=slices),
         )
+        if slices:
+            from vllm.v1.worker.gpu.v41_read_lane import ReadLane
+
+            handoff = ReadLane(
+                handoff, self.model_runner, self.scheduler_config.max_num_batched_tokens
+            )
+        self._v41_lean_handoff = handoff
+        if self._v41_handoff_options.run_ahead or slices:
+            self.model_runner.v41_forward_launched = (
+                self._v41_lean_handoff.forward_launched
+            )
 
     def update_config(self, overrides: dict[str, Any]) -> None:
         self.model_runner.update_config(overrides)
@@ -1094,6 +1129,8 @@ class Worker(WorkerBase):
 
         self._trim_qsa_warmup_cache()
         self._release_compile_artifact_records()
+        if envs.VLLM_V41_WORKER_CORE:
+            v41_worker_core.settle(self.rank, self.parallel_config.world_size)
 
         return CompilationTimes(
             language_model=self.compilation_config.compilation_time,

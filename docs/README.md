@@ -3,12 +3,12 @@
 | File | What it is |
 |---|---|
 | [../README.md](../README.md) | the front page: the 1214 build, its speed, the four-Spark comparison, what it needs, how it works, limits |
-| [speed-1214.md](speed-1214.md) | every speed cell of the 1214 bench, written by `tools/speed_tables.py` |
+| [speed-1214.md](speed-1214.md) | every speed cell of the 1214 bench, and the same cells before and after the last release, written by `tools/speed_tables.py` |
 | [legacy-1017.md](legacy-1017.md) | the 1017 build's front page as it stood at the fifth release: every release's changes and figures, results, quality benchmarks, served settings, what did not work |
 | [../RUNNING.md](../RUNNING.md) | how the build is run: the engine and the kit, the cards and the model files, the profile and the switches, the two-part start, the stop, a test window and its judges, the CPU checks |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | three stages and their cuts, what crosses a boundary, the scheduler's spacing rule, slots, prompt chunks and the two sources of another rounding, memory per stage, the card limit, the kits, serving without checks on the public port |
 | [OPERATIONS.md](OPERATIONS.md) | how the build is installed, started, checked and stopped |
-| [measurements.md](measurements.md) | every measured figure with its window, power limit and conditions; predictions against results; the README's narrative of the fourth release (what worked, what did not, what was in progress), moved here unchanged |
+| [measurements.md](measurements.md) | the parts of the eighth release measured alone, then every measured figure with its window, power limit and conditions; predictions against results; the README's narrative of the fourth release (what worked, what did not, what was in progress), moved here unchanged |
 | [measurements-2026-11-19-morning.md](measurements-2026-11-19-morning.md) | the bench and prefix-sharing measure of the morning of 2026-11-19 on the ten-line set (kit 9S before the split count), moved from the measurements page unchanged |
 | [measurements-2026-11-18.md](measurements-2026-11-18.md) | the bench and prefix-sharing measure of 2026-11-18 on the set before that (kit 9N), moved from the measurements page unchanged |
 | [history.md](history.md) | the windows from w1 to p1 in order, with what failed and why |

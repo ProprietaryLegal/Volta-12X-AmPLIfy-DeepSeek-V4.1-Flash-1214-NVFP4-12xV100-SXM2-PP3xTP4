@@ -74,13 +74,18 @@ from __future__ import annotations
 import enum
 import os
 from collections import deque
-from copy import copy
 from collections.abc import Iterable, Sequence
+from copy import copy
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING, NamedTuple
 
+import numpy as np
+
 import vllm.envs as envs
 from vllm.logger import init_logger
+from vllm.v1.core.sched import v41_read_slices as read_slices
+from vllm.v1.token_i32 import common_len
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -103,6 +108,7 @@ V41_MODEL_TYPE = "deepseek_v41_text"
 DECODE_TURNS_KNOB = "VLLM_V41_MULTI_SEQ_DECODE_TURNS"
 ALIGN_READS_KNOB = "VLLM_V41_PP_ALIGN_READS"
 ALIGN_BURSTS_KNOB = "VLLM_V41_PP_ALIGN_BURSTS"
+ALIGN_MANY_KNOB = "VLLM_V41_ALIGN_MANY"
 DECODE_PHASE_KNOB = "VLLM_V41_PP_DECODE_PHASE"
 PREFILL_BURST_KNOB = "VLLM_V41_MULTI_SEQ_PREFILL_BURST"
 PREFILL_CHUNK_KNOB = "VLLM_V41_MULTI_SEQ_PREFILL_CHUNK"
@@ -121,6 +127,8 @@ def multi_seq_requested() -> bool:
         raise ValueError(f"{ALIGN_READS_KNOB}=1 needs {KNOB}=1")
     if value == "0" and align_bursts_requested():
         raise ValueError(f"{ALIGN_BURSTS_KNOB}=1 needs {KNOB}=1")
+    if align_many_requested() and not align_bursts_requested():
+        raise ValueError(f"{ALIGN_MANY_KNOB}=1 needs {ALIGN_BURSTS_KNOB}=1")
     if value == "0" and decode_phase_requested():
         raise ValueError(f"{DECODE_PHASE_KNOB}=1 needs {KNOB}=1")
     if value == "0" and prefix_log_requested():
@@ -210,6 +218,10 @@ def align_bursts_requested() -> bool:
     return envs.VLLM_V41_PP_ALIGN_BURSTS
 
 
+def align_many_requested() -> bool:
+    return envs.VLLM_V41_ALIGN_MANY
+
+
 def decode_phase_requested() -> bool:
     value = os.environ.get(DECODE_PHASE_KNOB, "0")
     if value not in ("0", "1"):
@@ -245,6 +257,14 @@ TURN_CHUNK_GRAIN = 64
 # rows at the same context), so three steps of 300 rows take as long as one of
 # 880. PLAN Amendment 32: "turns under 2,048 new rows stay on today's path".
 TURN_CHUNK_MIN_TURN = 2048
+# VLLM_V41_PP_SHORT_TURN=n (0: off): a request that begins with SHORT_TURN_MIN to
+# 2,047 rows is cut into n chunks as well. The step costs above are of 2026-11-17.
+# MEASURED 2026-12-23 (130,000 tokens of context, profiler on): an 880-row
+# step keeps the cards of the three stages busy for 159 / 156 / 144 ms, a 32-row
+# step for 28 / 25 / 26 ms, so two steps of half the rows overlap to advantage.
+# Under SHORT_TURN_MIN the host's launches (about 1,050 a step) set the time.
+SHORT_TURN_KNOB = "VLLM_V41_PP_SHORT_TURN"
+SHORT_TURN_MIN = 512
 
 
 def turn_chunks() -> int:
@@ -262,7 +282,32 @@ def turn_chunks() -> int:
     return int(value)
 
 
-def turn_chunk_rows(left: int, first_left: int, budget: int, skip_rows: int, n: int) -> int:
+def short_turn_chunks() -> int:
+    """The number of chunks of a turn under TURN_CHUNK_MIN_TURN rows, 0: one."""
+    value = os.environ.get(SHORT_TURN_KNOB, "").strip()
+    if value in ("", "0"):
+        return 0
+    if not value.isdecimal() or not 2 <= int(value) <= TURN_CHUNKS_MAX:
+        raise ValueError(
+            f"{SHORT_TURN_KNOB} must be 0 (off) or a number of chunks from 2 to "
+            f"{TURN_CHUNKS_MAX}, got {value!r}"
+        )
+    if not turn_chunks():
+        raise ValueError(f"{SHORT_TURN_KNOB} needs {TURN_CHUNKS_KNOB} (it is its rule)")
+    return int(value)
+
+
+def turn_chunk_count(first_left: int, n: int, short: int) -> int:
+    """How many chunks the tail of a request that began with ``first_left``
+    rows is cut into; 0: it is not cut."""
+    if first_left >= TURN_CHUNK_MIN_TURN:
+        return n
+    return short if first_left >= SHORT_TURN_MIN else 0
+
+
+def turn_chunk_rows(
+    left: int, first_left: int, budget: int, skip_rows: int, n: int, short: int = 0
+) -> int:
     """The rows of the next prompt chunk of a request (pure).
 
     ``left``: rows to the end of its prompt now; ``first_left``: when it
@@ -272,7 +317,9 @@ def turn_chunk_rows(left: int, first_left: int, budget: int, skip_rows: int, n: 
     source); ``n``: the switch.
 
     A request that began with fewer than 2,048 rows (TURN_CHUNK_MIN_TURN)
-    keeps the cut as before: min(left, budget).
+    keeps the cut as before: min(left, budget). With ``short``
+    (VLLM_V41_PP_SHORT_TURN) one of SHORT_TURN_MIN rows or more is all tail,
+    cut into ``short`` chunks.
 
     The TAIL is the last min(first_left, skip_rows) rows, the rows no chunk
     can skip: n chunks of one size, ceil(tail / n) up to a multiple of 64,
@@ -305,7 +352,8 @@ def turn_chunk_rows(left: int, first_left: int, budget: int, skip_rows: int, n: 
             f"{TURN_CHUNKS_KNOB}: {left} rows left of {first_left} at the request's "
             f"start, budget {budget}, skip rows {skip_rows}"
         )
-    if first_left < TURN_CHUNK_MIN_TURN:
+    n = turn_chunk_count(first_left, n, short)
+    if n == 0:
         return min(left, budget)
     tail = min(first_left, skip_rows)
     size = -(-(-(-tail // n)) // TURN_CHUNK_GRAIN) * TURN_CHUNK_GRAIN
@@ -342,6 +390,7 @@ STORE_RETIRED_KNOBS = {
     "VLLM_V41_STORE_DISK_BYTES": f"{STORE_PINNED_DISK_KNOB} and {STORE_CONVERSATION_DISK_KNOB}",
 }
 STORE_DUMP_KNOB = "VLLM_V41_STORE_DUMP"  # test only (store_dump.py)
+STORE_MARKS_KNOB = "VLLM_V41_STORE_MARKS"  # places inside a cold read (MarkRule)
 # The id prefix of the engine's startup warmup requests (vllm/v1/worker/gpu/
 # warmup.py builds them on the workers, without the scheduler).
 WARMUP_REQUEST_PREFIX = "_warmup_"
@@ -355,6 +404,14 @@ def store_requested() -> bool:
     if value != "1":
         raise ValueError(f"{STORE_KNOB} must be 0 (off) or 1, got {value!r}")
     return True
+
+
+def store_marks_requested() -> bool:
+    """Unset or 0: off; 1: on; anything else is an error."""
+    value = os.environ.get(STORE_MARKS_KNOB, "").strip()
+    if value not in ("", "0", "1"):
+        raise ValueError(f"{STORE_MARKS_KNOB} must be 0 (off) or 1, got {value!r}")
+    return value == "1"
 
 
 def _store_bytes(name: str) -> int:
@@ -570,6 +627,17 @@ class RingTrack:
         self.snap_end = -1
         return RingPath.STORE
 
+    def start_mark(self, at: int, ring_lo: int) -> RingPath:
+        """VLLM_V41_STORE_MARKS: a request starts at a mark, where the cold
+        read's forward, skipped after the last KV source, ended: the rings as
+        that forward left them, no exact row before ``at + SKIP_CONE``."""
+        if at <= 0 or at % 2 or ring_lo != at + SKIP_CONE:
+            raise RuntimeError(f"{STORE_MARKS_KNOB}: a start at {at}, rings from {ring_lo}")
+        self.lo = ring_lo
+        self.end = at
+        self.snap_end = -1
+        return RingPath.STORE
+
     def forward(self, start: int, rows: int, prompt_len: int) -> bool:
         """A forward of ``rows`` rows from ``start``; True: it ended the
         request's prompt, and the rings as they now stand are the snapshot."""
@@ -586,6 +654,34 @@ class RingTrack:
             return False
         self.snap_lo, self.snap_end = self.lo, self.end
         return True
+
+
+@dataclass(frozen=True)
+class MarkRule:
+    """VLLM_V41_STORE_MARKS: where a cold read leaves a mark (pure).
+
+    A read from position 0 goes in chunks of ``rows`` up to its last
+    ``skip_rows`` rows (turn_chunk_rows), and each of these chunks is skipped
+    after the last KV source. So the state at such an edge, and the chunks
+    after it, are the same for every prompt that shares the tokens before it
+    and ends ``skip_rows`` or more after it. Edges 1 to 4 (the opening of a new
+    chat) and every 8th are kept."""
+
+    rows: int
+    skip_rows: int
+
+    def __post_init__(self) -> None:
+        if self.rows < TURN_CHUNK_GRAIN or self.rows % 2 or self.skip_rows <= 0:
+            raise ValueError(
+                f"{STORE_MARKS_KNOB}: chunks of {self.rows} rows, skip rows {self.skip_rows}"
+            )
+
+    def last(self, prompt_len: int) -> int:
+        return prompt_len - self.skip_rows
+
+    def keeps(self, end: int, prompt_len: int) -> bool:
+        k, odd = divmod(end, self.rows)
+        return not odd and (0 < k <= 4 or k % 8 == 0) and end <= self.last(prompt_len)
 
 
 class SnapshotVerdict(enum.Enum):
@@ -720,6 +816,8 @@ class PrefixDecision(NamedTuple):
 def common_prefix(a: Sequence[int], b: Sequence[int]) -> int:
     """Length of the longest common prefix (list compares, then a bisection
     that compares each element at most a few times)."""
+    if isinstance(a, np.ndarray):
+        return common_len(a, b)  # VLLM_V41_TOKEN_I32
     n = min(len(a), len(b))
     if a[:n] == b[:n]:
         return n
@@ -961,7 +1059,7 @@ def _unsupported(vllm_config: VllmConfig) -> list[str]:
             "async scheduling (its PP path rebuilds requests from the history "
             "and broadcasts drafts by batch row)"
         )
-    if parallel_config.pipeline_parallel_size not in (1, 2, 3):
+    if parallel_config.pipeline_parallel_size not in (1, 2, 3, 5):
         problems.append(
             f"pipeline_parallel_size={parallel_config.pipeline_parallel_size}"
         )
@@ -1188,7 +1286,17 @@ def slot_variant(slot: int) -> int:
     return 0 if slot == 0 else SLOT_VARIANT_BASE - slot
 
 
+def _tokens_of(request: Request, end: int | None = None) -> Sequence[int]:
+    """The request's tokens [0, end), unchanged by what it appends later: a view
+    of its int32 row (VLLM_V41_TOKEN_I32), else a new list."""
+    if request.token_row is not None:
+        return request.token_row.view(end)
+    return list(request.all_token_ids if end is None else request.all_token_ids[:end])
+
+
 def _session_tokens_match(request: Request, tokens: Sequence[int], hit: int) -> bool:
+    if request.token_row is not None:
+        return bool(np.array_equal(request.token_row.view(hit), tokens[:hit]))
     return list(request.all_token_ids)[:hit] == list(tokens[:hit])
 
 
@@ -1209,6 +1317,7 @@ class V41SlotTable:
         snapshot_hits: bool = False,
         skip_rows: int = 0,
         store=None,
+        marks: MarkRule | None = None,
     ):
         if not 1 <= num_slots <= MAX_SLOTS:
             raise ValueError(f"{KNOB}: {num_slots} slots (supported 1..{MAX_SLOTS})")
@@ -1216,6 +1325,12 @@ class V41SlotTable:
         if store is not None and not snapshot_hits:
             raise ValueError(f"{STORE_KNOB}=1 needs {SNAPSHOT_HIT_KNOB}=1")
         self.store = store
+        # VLLM_V41_STORE_MARKS (None: off), and the running requests that
+        # started at 0 or a mark and read whole chunks only since then.
+        if marks is not None and store is None:
+            raise ValueError(f"{STORE_MARKS_KNOB}=1 needs {STORE_KNOB}=1")
+        self.marks = marks
+        self.on_edges: set[str] = set()
         # Request id -> the RestoreOp of the store hit its lookup took.
         self.store_matched: dict = {}
         # Entries restored in this step (not evicted by this step's saves).
@@ -1265,10 +1380,15 @@ class V41SlotTable:
     def free_slots(self) -> list[int]:
         return [k for k, owner in enumerate(self.owner) if owner is None]
 
+    def forget_lookup(self, req_id: str) -> None:
+        """The slot an earlier lookup found: the request is looked up anew (its
+        blocks may be gone since) or ends without having been admitted."""
+        self.matched.pop(req_id, None)
+        self.snap_matched.pop(req_id, None)
+
     def session_hit(self, request: Request, hit: int) -> bool:
         """KVCacheManager._v41_session_hit, per slot. Remembers the slot."""
-        self.matched.pop(request.request_id, None)
-        self.snap_matched.pop(request.request_id, None)
+        self.forget_lookup(request.request_id)
         if hit % 2:
             return False
         for slot in self.free_slots():
@@ -1292,7 +1412,7 @@ class V41SlotTable:
         hit at the end of a free slot's snapshot prompt, or 0. Remembers the slot."""
         if not self.snapshot_hits:
             return 0
-        tokens = list(request.all_token_ids)
+        tokens = _tokens_of(request)
         for slot in self.free_slots():
             prompt = self.snap_tokens[slot]
             if prompt is None:
@@ -1326,7 +1446,13 @@ class V41SlotTable:
         params = request.sampling_params
         if not store_request(params.extra_args if params is not None else None).read:
             return  # a cold reference read (v41_store_read=skip)
-        found, restore = self.store.lookup(list(request.all_token_ids), grain, req_id)
+        if self.marks is None:
+            found, restore = self.store.lookup(_tokens_of(request), grain, req_id)
+        else:
+            from vllm.v1.core.sched.v41_store import MarkUse
+
+            use = MarkUse(self.marks.rows, self.marks.last(request.num_prompt_tokens))
+            found, restore = self.store.lookup(_tokens_of(request), grain, req_id, use)
         if restore is not None:
             self.store_matched[req_id] = restore
             request.v41_store_hit = found
@@ -1354,9 +1480,7 @@ class V41SlotTable:
         if self.rings[slot].forward(
             request.num_computed_tokens, rows, request.num_prompt_tokens
         ):
-            self.snap_tokens[slot] = list(
-                request.all_token_ids[: request.num_prompt_tokens]
-            )
+            self.snap_tokens[slot] = _tokens_of(request, request.num_prompt_tokens)
             if self.store is not None:
                 # VLLM_V41_STORE: the forward ends the prompt: save it (item 5:
                 # as a pinned entry when the request carries a pin key).
@@ -1373,6 +1497,26 @@ class V41SlotTable:
                 )
                 if result is not None:
                     self.pin_results[req_id] = result
+        elif req_id in self.on_edges:
+            self._mark(request, slot, rows)
+
+    def _mark(self, request: Request, slot: int, rows: int) -> None:
+        """VLLM_V41_STORE_MARKS: a chunk of a read that is on the cold read's
+        edges was scheduled: keep the slot at its end where the rule says so."""
+        assert self.marks is not None
+        start = request.num_computed_tokens
+        end = start + rows
+        if rows != self.marks.rows:
+            self.on_edges.discard(request.request_id)
+        elif self.marks.keeps(end, request.num_prompt_tokens):
+            self.store.mark(
+                slot,
+                _tokens_of(request, end),
+                self.rings[slot].lo,
+                frozenset(self.store_pinned),
+                request.request_id,
+                start,
+            )
 
     def assign(self, request: Request) -> int:
         """Give an admitted (new or resumed) request its slot."""
@@ -1432,6 +1576,7 @@ class V41SlotTable:
             # The slot's rows that are still an entry's (DESIGN.md 5.3).
             if request.num_computed_tokens == 0:
                 self.store.index.set_base(slot, None)
+                self._edges_from_here(request)
             else:
                 self.store.index.base_after_hit(slot, request.num_computed_tokens)
                 if self.store.dump is not None and req_id in self.snapshot_admitted:
@@ -1439,9 +1584,22 @@ class V41SlotTable:
                     # a store hit (RULE.md S1 output check).
                     self.store.dump_start(
                         req_id, slot, request.num_computed_tokens,
-                        request.all_token_ids[: self.rings[slot].snap_end],
+                        _tokens_of(request, self.rings[slot].snap_end),
                     )
         return slot
+
+    def _edges_from_here(self, request: Request) -> None:
+        """VLLM_V41_STORE_MARKS: the request starts on an edge. One that asks
+        for prompt log-probabilities is never skipped (prefill_skip.py): its
+        rings are not a cold read's. A reference read (v41_store_read=skip)
+        leaves no marks."""
+        if self.marks is None:
+            return
+        params = request.sampling_params
+        if params is None or (
+            params.prompt_logprobs is None and store_request(params.extra_args).read
+        ):
+            self.on_edges.add(request.request_id)
 
     def _fresh_slot(self, free: list[int]) -> int:
         """The slot a fresh prefill takes (the same choice as in assign)."""
@@ -1455,7 +1613,13 @@ class V41SlotTable:
         slot = self._fresh_slot(free)
         self.owner[slot] = req_id
         self.by_req[req_id] = slot
-        self.rings[slot].start_store(restore.at, restore.ring_lo, restore.prompt_end)
+        from vllm.v1.core.sched.v41_store import MarkRestoreOp
+
+        if isinstance(restore, MarkRestoreOp):
+            self.rings[slot].start_mark(restore.at, restore.ring_lo)
+            self._edges_from_here(request)
+        else:
+            self.rings[slot].start_store(restore.at, restore.ring_lo, restore.prompt_end)
         self.snap_tokens[slot] = None
         # The slot's record stays until the release, as for a fresh prefill: no
         # hit can take it while the slot is busy, and the release reports it as
@@ -1468,14 +1632,15 @@ class V41SlotTable:
         self.snapshot_admitted.add(req_id)
         if self.store.dump is not None:
             self.store.dump_start(
-                req_id, slot, restore.at, request.all_token_ids[: restore.prompt_end]
+                req_id, slot, restore.at, _tokens_of(request, restore.prompt_end)
             )
         return slot
 
     def release(self, request: Request, *, record_session: bool = True) -> None:
         """Blocks freed (finish, abort, preemption): record and free the slot."""
         req_id = request.request_id
-        self.matched.pop(req_id, None)
+        self.forget_lookup(req_id)
+        self.on_edges.discard(req_id)
         if self.store_matched.pop(req_id, None) is not None:
             # VLLM_V41_STORE: looked up, never admitted: its hold ends. An
             # admitted request's hold ends with its first step's output.
@@ -1489,7 +1654,6 @@ class V41SlotTable:
         self.freed_at[slot] = self.releases
         if self.snapshot_hits:
             self.requests.pop(req_id, None)
-            self.snap_matched.pop(req_id, None)
             if (
                 req_id in self.snapshot_admitted
                 and request.num_computed_tokens < request.num_prompt_tokens
@@ -1503,7 +1667,7 @@ class V41SlotTable:
             self._note_release(slot, request, record_session)
         if self.record_sessions and record_session:
             self.records[slot] = (
-                list(request.all_token_ids),
+                _tokens_of(request),
                 request.num_computed_tokens,
             )
             if self.snapshot_hits:
@@ -1516,7 +1680,7 @@ class V41SlotTable:
     # -- VLLM_V41_PREFIX_LOG (reads the table, changes no decision) ----------
     def _note_release(self, slot: int, request: Request, record_session: bool) -> None:
         old = self.records[slot]
-        tokens = list(request.all_token_ids)
+        tokens = _tokens_of(request)
         if old is not None and (
             not (self.record_sessions and record_session)
             or common_prefix(tokens, old[0]) < old[1] - self.ring_reach
@@ -1561,7 +1725,7 @@ class V41SlotTable:
 
     def log_admission(self, request: Request, slot: int) -> None:
         decision = classify_prefix(
-            list(request.all_token_ids),
+            _tokens_of(request),
             slot,
             request.num_preemptions > 0,
             self.notes.pop(request.request_id, None),
@@ -1622,6 +1786,7 @@ class V41SchedulerMultiSeq:
         group_decode: int = 1,
         pipeline_depth: int = 1,
         store=None,
+        slices: read_slices.ReadSlices | None = None,
     ):
         policy = policy or PrefillPolicy()
         if (
@@ -1633,8 +1798,8 @@ class V41SchedulerMultiSeq:
             raise ValueError(f"{KNOB}: {policy}, token_budget {token_budget}")
         if not 1 <= group_decode <= 4:
             raise ValueError(f"{KNOB}: group_decode {group_decode} (1..4)")
-        if not 1 <= pipeline_depth <= 4:
-            raise ValueError(f"{KNOB}: pipeline_depth {pipeline_depth} (1..4)")
+        if not 1 <= pipeline_depth <= 5:
+            raise ValueError(f"{KNOB}: pipeline_depth {pipeline_depth} (1..5)")
         skip_rows = 0
         if snapshot_hit_requested():
             # The workers' value (model.py: _v41_skip_rows), from the same
@@ -1642,6 +1807,16 @@ class V41SchedulerMultiSeq:
             from vllm.models.deepseek_v41 import prefill_skip
 
             skip_rows = prefill_skip.skip_rows()
+        marks = None
+        if store_marks_requested():
+            if not turn_chunks():
+                raise ValueError(f"{STORE_MARKS_KNOB}=1 needs {TURN_CHUNKS_KNOB}")
+            marks = MarkRule(token_budget, skip_rows)
+            logger.info(
+                "%s=1 active (scheduler): a read from a prompt's start leaves a place to "
+                "resume at the end of chunks 1 to 4 and of every 8th chunk of %d rows, up to "
+                "%d rows before the prompt's end.", STORE_MARKS_KNOB, token_budget, skip_rows,
+            )
         self.slots = V41SlotTable(
             num_slots,
             ring_reach,
@@ -1650,6 +1825,7 @@ class V41SchedulerMultiSeq:
             snapshot_hit_requested(),
             skip_rows,
             store,
+            marks,
         )
         if self.slots.snapshot_hits:
             if not record_sessions or group_decode != 1:
@@ -1733,6 +1909,7 @@ class V41SchedulerMultiSeq:
         # left when it began (``first_left``), and a request in its tail
         # reads before any request that is not (_tail_first).
         self.turn_chunks = turn_chunks()
+        self.short_turn = short_turn_chunks()
         self.turn_skip_rows = 0
         self.first_left: dict[str, int] = {}
         self.cuts: dict[str, list[int]] = {}  # the chunks scheduled so far (_note_cut)
@@ -1762,12 +1939,22 @@ class V41SchedulerMultiSeq:
                 self.turn_skip_rows,
                 TURN_CHUNK_MIN_TURN,
             )
+            if self.short_turn:
+                logger.info(
+                    "%s=%d active (scheduler): a request that begins with %d to %d "
+                    "rows is read in %d chunks.",
+                    SHORT_TURN_KNOB,
+                    self.short_turn,
+                    SHORT_TURN_MIN,
+                    TURN_CHUNK_MIN_TURN - 1,
+                    self.short_turn,
+                )
         self.prompt_end_hold = prompt_end_hold_rounds()
         self.align_reads = align_reads_requested()
         if self.align_reads:
-            if pipeline_depth != 3 or not self.turn_chunks or group_decode != 1:
+            if pipeline_depth not in (3, 5) or not self.turn_chunks or group_decode != 1:
                 raise ValueError(
-                    f"{ALIGN_READS_KNOB}=1 requires PP3, turn chunks and "
+                    f"{ALIGN_READS_KNOB}=1 requires PP3 or PP5, turn chunks and "
                     "one request per step"
                 )
             logger.info(
@@ -1777,10 +1964,23 @@ class V41SchedulerMultiSeq:
             )
         self.align_bursts = align_bursts_requested()
         self.large_group: set[str] = set()
-        if self.align_bursts:
-            if pipeline_depth != 3 or not self.turn_chunks or group_decode != 1:
+        # The most reads one group holds, and the most requests (running and
+        # queued) with which the scheduler still names the queued ones.
+        self.burst_reads, self.burst_requests = 4, 5
+        if align_many_requested():
+            if not self.align_bursts:
                 raise ValueError(
-                    f"{ALIGN_BURSTS_KNOB}=1 requires PP3, turn chunks and "
+                    f"{ALIGN_MANY_KNOB}=1 needs {ALIGN_BURSTS_KNOB}=1"
+                )
+            self.burst_reads = self.burst_requests = 8
+            logger.info(
+                "%s=1 active (scheduler): align nearby reads in groups of 2-8",
+                ALIGN_MANY_KNOB,
+            )
+        if self.align_bursts:
+            if pipeline_depth not in (3, 5) or not self.turn_chunks or group_decode != 1:
+                raise ValueError(
+                    f"{ALIGN_BURSTS_KNOB}=1 requires PP3 or PP5, turn chunks and "
                     "one request per step"
                 )
             logger.info(
@@ -1790,14 +1990,14 @@ class V41SchedulerMultiSeq:
         self.decode_phase = 0
         if decode_phase_requested():
             if (
-                pipeline_depth != 3
+                pipeline_depth not in (3, 5)
                 or not self.prompt_end_hold
                 or not self.turn_chunks
                 or policy.prefill_burst != 2
                 or group_decode != 1
             ):
                 raise ValueError(
-                    f"{DECODE_PHASE_KNOB}=1 requires PP3, opening protection, "
+                    f"{DECODE_PHASE_KNOB}=1 requires PP3 or PP5, opening protection, "
                     "turn chunks, a two-step burst and one request per step"
                 )
             self.decode_phase = min(self.prompt_end_hold, 96)
@@ -1812,6 +2012,18 @@ class V41SchedulerMultiSeq:
         self.hold_logged: set[str] = set()
         self.read_held = False
         self._step_requests: dict[str, Request] = {}
+        # VLLM_V41_READ_SLICES (None: off, nothing below is read): the order of
+        # steps while a chat reads beside others, what it chose for the next
+        # step, and the ended requests whose last chunk is still in a lane.
+        self.slices = slices
+        self.choice: read_slices.Choice | None = None
+        self.held: dict[str, Request] = {}
+        if slices is not None:
+            if group_decode != 1:
+                raise ValueError(f"{read_slices.KNOB} needs one request per step, not {group_decode}")
+            from vllm.models.deepseek_v41 import prefill_skip
+
+            self.read_skip_rows = prefill_skip.skip_rows()
         if self.prompt_end_hold:
             logger.info(
                 "%s=%d active (scheduler): the step that ends a request's prompt "
@@ -1823,6 +2035,184 @@ class V41SchedulerMultiSeq:
                 self.prompt_end_hold,
                 self.prompt_end_hold,
             )
+
+    # -- VLLM_V41_READ_SLICES -----------------------------------------------
+    @property
+    def sliced(self) -> bool:
+        """The order of steps is v41_read_slices': no decode debt, no opening
+        steps. With one chat open the two orders are the same."""
+        return self.slices is not None and self.slices.enabled
+
+    def next_turn(
+        self,
+        running: list[Request],
+        has_waiting: bool,
+        can_admit: bool,
+        step: int,
+        exclusive_waiting: bool,
+        open_requests: int,
+        now: float,
+    ) -> read_slices.Choice:
+        """What the step numbered ``step`` is to be; ``begin_step`` or
+        ``begin_cut`` carries it out."""
+        slices = self.slices
+        assert slices is not None
+        writers = tuple(
+            read_slices.Writer(r.request_id, r.next_decode_eligible_step)
+            for r in running
+            if self.is_decoding(r) and not slices.answer_owed(r.request_id)
+        )
+        view = read_slices.View(
+            step,
+            writers,
+            self._next_reader(running, has_waiting, can_admit, exclusive_waiting),
+            open_requests,
+            now,
+        )
+        self.choice = slices.choose(view)
+        return self.choice
+
+    def _next_reader(
+        self, running: list[Request], has_waiting: bool, can_admit: bool, exclusive_waiting: bool
+    ) -> read_slices.Reader | None:
+        """Whose chunk is next, by today's rules among readers: a prompt that
+        is in its last rows first, else the one that waited longest, and a
+        waiting request every other time."""
+        slices = self.slices
+        assert slices is not None
+        reading = [r for r in running if not self.is_decoding(r)]
+        tails = begun = False
+        if self.turn_chunks:
+            reading, tails, begun = self._tail_first(reading)
+        if begun:
+            reading = [r for r in reading if self._tail_begun(r)]
+        resident = [admission(r) for r in running]
+        admit = (
+            has_waiting
+            and can_admit
+            and bool(self.slots.free_slots())
+            and Admission.EXCLUSIVE not in resident
+            and not (exclusive_waiting and (running or not slices.lanes.empty()))
+            and not self.waiting_backoff
+            and not tails
+        )
+        if admit and (self.last_turn_running or not reading):
+            return read_slices.Arriving()
+        if not reading:
+            return None
+        request = min(reading, key=lambda r: self.last_step.get(r.request_id, -1))
+        computed = request.num_computed_tokens
+        rows = self.prompt_chunk_rows(
+            request, computed, min(request.num_tokens - computed, self.token_budget)
+        )
+        return read_slices.Reading(request.request_id, rows)
+
+    def begin_cut(
+        self, choice: read_slices.Choice, running: list[Request], exclusive_waiting: bool
+    ) -> None:
+        """This step's turn as v41_read_slices chose it."""
+        self.resident = tuple(admission(r) for r in running)
+        self.exclusive_waiting = exclusive_waiting
+        self.waiting_backoff = self.prefill_turn = False
+        self.holding_prefill = self.read_held = False
+        self.group = ()
+        self.step_decoders = []
+        self.token_cap = None
+        self.prefill_run = 0
+        self.turn = None
+        if isinstance(choice, read_slices.SendRound):
+            self.turn = choice.chat
+        elif isinstance(choice, read_slices.SendSmall):
+            self.turn = choice.chat
+            self.prefill_turn = self.last_turn_running = True
+        elif isinstance(choice, read_slices.SendPart):
+            if isinstance(choice.enter, read_slices.Arriving):
+                self.turn = _WAITING
+                self.prefill_turn = True
+                self.last_turn_running = False
+            elif isinstance(choice.enter, read_slices.Reading):
+                self.turn = choice.enter.chat
+                self.prefill_turn = self.last_turn_running = True
+        elif not isinstance(choice, read_slices.SendEmpty):
+            raise read_slices.Fault(f"{read_slices.KNOB}: no step to schedule for {choice}")
+
+    def hold_small(self, rows: int, unwritten: bool) -> bool:
+        """A request being admitted has so few rows left that its step would
+        go uncut past the chunks in the lanes: it waits while one of them is
+        still to be saved (the request may start from that save), and while one
+        fills blocks it starts from (``unwritten``: the same text asked twice)."""
+        slices = self.slices
+        return (
+            slices is not None
+            and rows <= read_slices.SMALL
+            and not slices.lanes.empty()
+            and (unwritten or not slices.small_may_go(None))
+        )
+
+    def _awaits_held(self, request: Request) -> bool:
+        """The request goes on where one ended whose chunk is still in a lane:
+        it is admitted once that slot is free, and finds its rows."""
+        if not self.held or not self.slots.record_sessions:
+            return False
+        tokens = _tokens_of(request)
+        return any(
+            common_prefix(tokens, _tokens_of(h))
+            >= max(1, h.num_computed_tokens - self.slots.ring_reach)
+            for h in self.held.values()
+        )
+
+    def seal(
+        self,
+        requests: dict[str, Request],
+        scheduled: dict[str, int],
+        slots: dict[str, int],
+        saves: bool,
+        set_back: bool,
+    ) -> tuple[read_slices.ReadStep, read_slices.Cut | None]:
+        """The step was scheduled (computed counts not advanced yet): what the
+        workers do in it, and the chunk that leaves the last board in it.
+        ``saves``: the workers save the slot behind it; ``set_back``: a chat was
+        set back for want of blocks, perhaps the step's own."""
+        slices = self.slices
+        assert slices is not None
+        choice, self.choice = self.choice, None
+        if choice is None:
+            raise read_slices.Fault(f"{read_slices.KNOB}: a step was scheduled that nobody chose")
+        rows = sum(scheduled.values())
+        part = choice if isinstance(choice, read_slices.SendPart) else None
+        if part is not None and rows <= read_slices.SMALL * bool(scheduled):
+            # nothing could be scheduled, or a first step of a few rows, which goes uncut
+            if not scheduled:
+                if slices.lanes.empty():
+                    return slices.send_empty(), None
+                return slices.send_part(None, part.parts)
+            part = None
+        if part is not None:
+            ((chat, n),) = scheduled.items()
+            request = requests[chat]
+            end = request.num_computed_tokens + n
+            params = request.sampling_params
+            stops = (
+                0 < self.read_skip_rows <= request.num_prompt_tokens - end
+                and (params is None or params.prompt_logprobs is None)
+            )
+            cut = slices.cut(
+                chat, slots[chat], n, read_slices.LAYERS_WHEN_SKIPPED if stops else None,
+                end >= request.num_tokens, saves,
+            )
+            return slices.send_part(cut, part.parts)
+        if not scheduled:
+            sends = isinstance(choice, read_slices.SendRound | read_slices.SendSmall)
+            if sends and not slices.draining and not set_back:
+                raise read_slices.Fault(f"{read_slices.KNOB}: {choice} scheduled nothing")
+            return slices.send_empty(), None
+        ends = None
+        for chat, n in scheduled.items():
+            request = requests[chat]
+            first = request.num_output_tokens == 0 or not self.is_decoding(request)
+            if first and request.num_computed_tokens + n >= request.num_tokens:
+                ends = chat
+        return slices.send_uncut(tuple(scheduled), rows, ends), None
 
     # -- the step policy -------------------------------------------------
     @staticmethod
@@ -1906,14 +2296,14 @@ class V41SchedulerMultiSeq:
         """
         running = list(running)
         candidates = [r for r in running if self.can_run(r, current_step)]
-        if self.prompt_end_hold:
+        if self.prompt_end_hold and not self.sliced:
             candidates = self._hold_reads(running, candidates)
         burst = _Burst.NORMAL
         # Keep kit 23 ordering as a larger read group drains. An
         # intervening short turn is not a fifth large reader.
         if (
             self.align_bursts
-            and len(running) > 4
+            and len(running) > self.burst_reads
             and len(self.large_group) < len(running)
             and all(
                 self.first_left.get(r.request_id, 0) >= 2 * self.token_budget
@@ -1929,7 +2319,7 @@ class V41SchedulerMultiSeq:
         if (
             eligible
             and len(burst_waiting) == 1
-            and 2 <= len(running) <= 4
+            and 2 <= len(running) <= self.burst_reads
             and can_admit
             and not exclusive_waiting
             and sum(not self._in_tail(r) for r in running) <= 1
@@ -1953,7 +2343,7 @@ class V41SchedulerMultiSeq:
         elif (
             eligible
             and running
-            and 2 <= len(running) + len(burst_waiting) <= 4
+            and 2 <= len(running) + len(burst_waiting) <= self.burst_reads
             and (not has_waiting or burst_waiting)
             and self._nearby_reads(running, burst_waiting)
         ):
@@ -2036,7 +2426,7 @@ class V41SchedulerMultiSeq:
                 for r in running
                 if self.is_decoding(r) and r.request_id != self.turn
             ]
-            if self.prefill_turn
+            if self.prefill_turn and not self.sliced
             else []
         )
         self.token_cap = (
@@ -2067,7 +2457,7 @@ class V41SchedulerMultiSeq:
             # its first prompt step (an admission, or a request this table
             # has not seen read)
             first = left
-            if first >= TURN_CHUNK_MIN_TURN:
+            if turn_chunk_count(first, self.turn_chunks, self.short_turn):
                 self.first_left[request.request_id] = first
             else:
                 # the cut as before, and no part in the tail rules below
@@ -2075,10 +2465,15 @@ class V41SchedulerMultiSeq:
         take = min(
             rows,
             turn_chunk_rows(
-                left, first, self.token_budget, self.turn_skip_rows, self.turn_chunks
+                left,
+                first,
+                self.token_budget,
+                self.turn_skip_rows,
+                self.turn_chunks,
+                self.short_turn,
             ),
         )
-        if first >= TURN_CHUNK_MIN_TURN:
+        if turn_chunk_count(first, self.turn_chunks, self.short_turn):
             # A step that is offered fewer rows than the rule's chunk (a cap
             # beside decoding requests, a sliver that joined a full chunk)
             # leaves no piece under 64 rows behind it.
@@ -2108,7 +2503,7 @@ class V41SchedulerMultiSeq:
                 TURN_CHUNKS_KNOB,
                 req_id,
                 first,
-                self.turn_chunks,
+                turn_chunk_count(first, self.turn_chunks, self.short_turn),
                 sum(head),
                 len(head),
                 "+".join(str(c) for c in cuts[len(head) :]),
@@ -2374,7 +2769,9 @@ class V41SchedulerMultiSeq:
 
     def defer_waiting(self, request: Request) -> bool:
         """This waiting request may not be admitted now (may_admit)."""
-        return not may_admit(admission(request), self.resident, self.exclusive_waiting)
+        return not may_admit(
+            admission(request), self.resident, self.exclusive_waiting
+        ) or self._awaits_held(request)
 
     def end_step(
         self,
@@ -2409,7 +2806,7 @@ class V41SchedulerMultiSeq:
                 self.slots.forward(req_id, num_tokens)
         if self.turn == _WAITING and not scheduled:
             self.waiting_backoff = True
-        if self.prompt_end_hold:
+        if self.prompt_end_hold and not self.sliced:
             self._opening_after_step(scheduled, new_or_resumed, num_tokens)
         if scheduled:
             self.in_flight = frozenset(scheduled)
