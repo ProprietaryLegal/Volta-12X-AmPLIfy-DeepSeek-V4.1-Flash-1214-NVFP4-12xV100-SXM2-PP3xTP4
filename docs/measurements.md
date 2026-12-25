@@ -1285,7 +1285,7 @@ MEASURED | 175 W per card | 1452 MHz clock cap | four slots | document in the pr
 
 ## The README's narrative of the fourth release, moved here
 
-The README of the fourth release (commit `03f71bc`) carried the sections below. The README now states each item in
+The README of the fourth release (commit `5b40d80`) carried the sections below. The README now states each item in
 short (its sections Fourth release to First release, and What did not work); the text here is unchanged, so no figure
 or reason leaves the public record. Windows are named as in the sections above.
 

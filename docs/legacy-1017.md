@@ -207,7 +207,7 @@ byte-identical, Xid 0, the four-chat high under the memory line, and the reads a
 
 The mHC kernel, the control header and kit 9Z are ours; no outside code is copied into a serving kit in this release.
 
-## Fourth release (2026-11-19, afternoon, commit `03f71bc`): what changed
+## Fourth release (2026-11-19, afternoon, commit `5b40d80`): what changed
 
 Measured by window b4a (12:30:04Z to 13:13:21Z) on two boots of one kind at the serving cap: `Wr` = kit 9S with the ten lines of the third release, `Wc` = the same with `TM_GEMM_TUNE=max_splits=1`.
 Window b3a (13:45:04Z to 14:08:19Z) then tried the exact four-card sum. The bench and the prefix-sharing measure ran on
@@ -259,7 +259,7 @@ No outside code is new in this release. The split count is a switch of OpenMMLab
 in the engine's tree under lmdeploy's sources; the build found on the cards that its dispatch picks the split from the
 row count, and `tools/tm_dispatch_emulation.py` re-implements that cost model to predict it. Kit 9V is ours.
 
-## Third release (2026-11-19, morning, commit `6985aa1`): what changed
+## Third release (2026-11-19, morning, commit `578f072`): what changed
 
 Measured by window c2a (03:19:25Z to 03:55:51Z) on two boots of kit 9S at the serving cap: `Wr` with
 `VLLM_V41_WO_A_BATCHED_4K` off (the nine lines of the second release), `Wc` with it on. Windows st5 to st7, c3a, c3b and
