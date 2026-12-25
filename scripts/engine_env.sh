@@ -17,5 +17,5 @@ VLLM_V41_PREFILL_FUSED_SO=$VENV/lib/python3.12/site-packages/vllm/models/deepsee
 # A layout of its own (options/) says what is different, after everything above.
 [ -z "${LAYOUT_SWITCHES:-}" ] || source "$LAYOUT_SWITCHES"
 set +a
-mkdir -p "$VLLM_V41_STORE_DIR"
+mkdir -p -m 700 "$VLLM_V41_STORE_DIR"  # the engine refuses a folder of conversations that others can open
 exec "$@"

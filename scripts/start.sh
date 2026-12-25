@@ -8,6 +8,8 @@ need_commands curl ss setsid nvidia-smi
 run=$BUILD_DIR/run pidfile=$BUILD_DIR/run/server.pid log=$BUILD_DIR/run/server.log
 [ -e "$VENV/.kernels" ] || die "the engine is not built; run scripts/build.sh first"
 [ -f "$MODEL_DIR/complete" ] || die "there is no converted model in $MODEL_DIR; run scripts/weights.sh and scripts/convert.sh first"
+mkdir -p -m 700 "$STORE_DIR"
+[ "$(($(stat -Lc 0%a "$STORE_DIR") & 077))" = 0 ] || die "the folder of saved conversations can be opened by others, and the engine refuses that: chmod 700 $STORE_DIR"
 if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2> /dev/null; then die "the server is running already (process $(cat "$pidfile")); stop it with scripts/stop.sh"; fi
 [[ $PORT =~ ^[0-9]+$ ]] || die "config/settings.env: PORT must be a number, it is $PORT"
 ! ss -Hltn "sport = :$PORT" | grep -q . || die "port $PORT is in use by another program; name another PORT in config/settings.env"
