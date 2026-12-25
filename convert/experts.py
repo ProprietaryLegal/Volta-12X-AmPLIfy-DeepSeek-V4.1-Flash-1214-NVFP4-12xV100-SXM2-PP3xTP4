@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import signal
 import sys
 import time
 from collections import deque
@@ -132,6 +133,7 @@ def one_layer(checkpoint: Path, out: Path, layer: int, pool: ProcessPoolExecutor
 
 
 def main() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl-C ends it at once, the other processes too. A layer that is not finished is made again
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("checkpoint", type=Path)
     p.add_argument("out", type=Path)
