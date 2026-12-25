@@ -51,5 +51,5 @@ until curl -fs -o /dev/null -m 5 "http://$at:$PORT/health"; do
   if [ $((SECONDS - from)) -ge $((said + 60)) ]; then said=$((SECONDS - from)); say "loading, $((said / 60)) min"; fi
   sleep 3
 done
-[ -z "$five" ] || python3 -I "$option/check_cores.py" "$log" 20 || die "a worker would compute with another card size; end the server with scripts/stop.sh"
+[ -z "$five" ] || "$PY" -I "$option/check_cores.py" "$log" 20 || die "a worker would compute with another card size; end the server with scripts/stop.sh"
 say "ready after $((SECONDS - from)) s: http://$HOST:$PORT/v1, model $SERVED_MODEL_NAME. Try it: scripts/smoke.sh"

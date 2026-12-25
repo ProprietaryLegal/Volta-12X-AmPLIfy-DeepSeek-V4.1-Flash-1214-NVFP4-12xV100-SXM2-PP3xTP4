@@ -25,7 +25,9 @@ CUDA_128=$BUILD_DIR/cuda-12.8 CUDA_126=$BUILD_DIR/cuda-12.6 CUDA_124=$BUILD_DIR/
 
 need_commands() {
   local c missing=()
-  for c in "$@"; do command -v "$c" > /dev/null || missing+=("$c"); done
+  for c in "$@"; do
+    command -v "$c" > /dev/null || { case $c in nvidia-*) die "$c is missing: the NVIDIA driver is not installed (550 to 580, see RUNNING.md)" ;; esac; missing+=("$c"); }
+  done
   [ "${#missing[@]}" = 0 ] || die "missing on this machine: ${missing[*]}. On Ubuntu 24.04: sudo apt-get install -y \$(cat config/apt-packages.txt)"
 }
 need_space() {  # need_space FOLDER GB WHAT
