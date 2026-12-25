@@ -14,7 +14,9 @@ import importlib.util
 import json
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -69,36 +71,64 @@ def fold(codes: np.ndarray, scales: np.ndarray, factor: np.float32) -> tuple[np.
     return table.ravel()[at].reshape(rows, half), (exponent + 127).astype(np.uint8)
 
 
-def one_layer(checkpoint: Path, out: Path, layer: int) -> tuple[int, float]:
-    started, ck = time.monotonic(), Checkpoint(checkpoint)
-    names = [f"L{layer:02d}-r{rank}-hot.bin" for rank in range(RANKS)]
-    files = [(out / (n + ".part")).open("wb") for n in names]
-    after, before = [hashlib.sha256() for _ in names], [hashlib.sha256() for _ in names]
-    for expert in range(EXPERTS):
-        stem = f"layers.{layer}.ffn.experts.{expert}."
-        try:
-            w1, w3 = (fold(*projection(ck, stem + w, 2304, 5120)) for w in ("w1", "w3"))
-            w2 = fold(*projection(ck, stem + "w2", 5120, 2304))
-        except ValueError as error:
-            raise ValueError(f"{stem}: {error}") from error
-        for rank in range(RANKS):
-            a, b = rank * CUT, (rank + 1) * CUT
-            head = b"".join(x[a:b].tobytes() for w in (w1, w3) for x in w)
-            codes, scales = w2[0][:, a // 2:b // 2], w2[1][:, a // 32:b // 32]
-            record = head + codes.tobytes() + scales.tobytes()
-            files[rank].write(record)
-            after[rank].update(record)
-            # The manifest also names the digest of the older padded form of the same records.
-            before[rank].update(head + np.pad(codes, ((0, 0), (0, 32))).tobytes() + np.pad(scales, ((0, 0), (0, 2)), constant_values=127).tobytes())
+@cache
+def opened(checkpoint: Path) -> Checkpoint:
+    return Checkpoint(checkpoint)
+
+
+def one_expert(checkpoint: Path, layer: int, expert: int) -> list[bytes]:
+    """The expert's record for each card of the stage."""
+    stem, ck = f"layers.{layer}.ffn.experts.{expert}.", opened(checkpoint)
+    try:
+        w1, w3 = (fold(*projection(ck, stem + w, 2304, 5120)) for w in ("w1", "w3"))
+        w2 = fold(*projection(ck, stem + "w2", 5120, 2304))
+    except ValueError as error:
+        raise ValueError(f"{stem}: {error}") from error
+    records = []
+    for a in range(0, RANKS * CUT, CUT):
+        b = a + CUT
+        head = b"".join(x[a:b].tobytes() for w in (w1, w3) for x in w)
+        records.append(head + w2[0][:, a // 2:b // 2].tobytes() + w2[1][:, a // 32:b // 32].tobytes())
+    return records
+
+
+class CardFile:
+    """One card's file of a layer, with its digest and that of the older padded form of the same records, which the manifest also names."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.file = path, path.with_name(path.name + ".part").open("wb")
+        self.after, self.before = hashlib.sha256(), hashlib.sha256()
+
+    def add(self, record: bytes) -> None:
+        self.file.write(record)
+        self.after.update(record)
+        tail = np.frombuffer(record, np.uint8, offset=len(record) - 5120 * (CUT // 2 + CUT // 32))
+        codes, scales = tail[:5120 * (CUT // 2)].reshape(5120, -1), tail[5120 * (CUT // 2):].reshape(5120, -1)
+        self.before.update(memoryview(record)[:len(record) - tail.size])
+        self.before.update(np.pad(codes, ((0, 0), (0, 32))))
+        self.before.update(np.pad(scales, ((0, 0), (0, 2)), constant_values=127))
+
+    def close(self, want: str) -> list[str]:
+        self.file.close()
+        if self.after.hexdigest() != want:
+            raise ValueError(f"{self.path.name}: sha256 {self.after.hexdigest()} is not the {want} of config/experts.sha256")
+        self.path.with_name(self.path.name + ".part").rename(self.path)
+        return [self.before.hexdigest(), self.after.hexdigest()]
+
+
+def one_layer(checkpoint: Path, out: Path, layer: int, pool: ProcessPoolExecutor, ahead: int) -> None:
+    """All workers on one layer, so that a stop loses no more than that. No more than `ahead` experts wait in memory."""
+    cards = [CardFile(out / f"L{layer:02d}-r{rank}-hot.bin") for rank in range(RANKS)]
+    waiting: deque = deque()
+    with ThreadPoolExecutor(RANKS) as writers:
+        for expert in range(EXPERTS + ahead):
+            if expert < EXPERTS:
+                waiting.append(pool.submit(one_expert, checkpoint, layer, expert))
+            if expert >= ahead:
+                list(writers.map(CardFile.add, cards, waiting.popleft().result()))
     want = pinned("experts.sha256")
-    for f, name, digest in zip(files, names, after):
-        f.close()
-        if digest.hexdigest() != want[name]:
-            raise ValueError(f"{name}: sha256 {digest.hexdigest()} is not the {want[name]} of config/experts.sha256")
-        (out / (name + ".part")).rename(out / name)
-    receipt = out / f".L{layer:02d}.json"
-    receipt.write_text(json.dumps([[b.hexdigest(), a.hexdigest()] for b, a in zip(before, after)]))
-    return layer, time.monotonic() - started
+    digests = [card.close(want[card.path.name]) for card in cards]
+    (out / f".L{layer:02d}.json").write_text(json.dumps(digests))
 
 
 def main() -> None:
@@ -113,14 +143,14 @@ def main() -> None:
     layers = [int(x) for x in a.layers.split(",")] if a.layers else list(range(LAYERS))
     todo = [n for n in layers if not (a.out / f".L{n:02d}.json").exists()]
     with ProcessPoolExecutor(a.workers) as pool:
-        jobs = [pool.submit(one_layer, a.checkpoint, a.out, n) for n in todo]
-        for done, job in enumerate(as_completed(jobs), len(layers) - len(todo) + 1):
+        for done, layer in enumerate(todo, len(layers) - len(todo) + 1):
+            started = time.monotonic()
             try:
-                layer, seconds = job.result()
+                one_layer(a.checkpoint, a.out, layer, pool, 2 * a.workers)
             except (OSError, ValueError) as error:
                 pool.shutdown(cancel_futures=True)
                 sys.exit(f"experts.py: {error}")
-            print(f"layer {layer}: {seconds:.0f} s, {done} of {len(layers)}", flush=True)
+            print(f"layer {layer}: {time.monotonic() - started:.0f} s, {done} of {len(layers)}", flush=True)
     if a.layers:
         return
     spec = importlib.util.spec_from_file_location("expert_pack576", a.schema)
