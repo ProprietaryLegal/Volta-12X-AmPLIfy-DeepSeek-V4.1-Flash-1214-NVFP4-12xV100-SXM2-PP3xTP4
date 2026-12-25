@@ -32,7 +32,9 @@ Each script stops with one plain line if something it needs is missing.
   which. Cooling that holds every card under load.
 - **Linux on x86_64.** The build was tried on Ubuntu 24.04.
 - **An NVIDIA driver from 550 to 580.** 580 is the last series that supports the V100; the build runs on 580.159.03. No CUDA has to be installed.
-- **152 GiB of memory**: about 64 for the server and 88 for saved conversations, which can be made smaller (below). Our machine has 1 TB, and what the server does
+- **Twelve processor cores**, hyper-threads not counted: each card's worker keeps one for itself (`VLLM_V41_WORKER_CORE=1` in `config/engine.env`; with `0` the server starts
+  with fewer).
+- **152 GiB of memory**: about 64 for the server and 88 for saved conversations, which can be made smaller (below). Measured: 34 GiB after the start, 40 after a hundred requests. Our machine has 1 TB, and what the server does
   not use holds the Engram file in the page cache; how much slower it is with little memory was not measured.
 - **Drive space**: 30 GB for the build, 429 GB for the checkpoint, 415 GB for the converted model, up to 430 GB for saved conversations. After the conversion the
   checkpoint can be deleted. The converted model belongs on NVMe: the server reads its Engram table from there while it answers.
@@ -59,7 +61,7 @@ Between the boards data goes over PCIe. Two things there can go wrong, and `scri
 
 - **Access control on PCIe bridges (ACS redirect) or an IOMMU** can make a direct copy between two cards hang. Switch them off in the BIOS or start Linux with `iommu=off`.
 - **Direct copies between cards behind two different PCIe root ports** arrived damaged on our machine, about 1 % of the words, without any error. So
-  `NCCL_P2P_LEVEL=PXB` in `config/engine.env` allows direct copies only below one switch and sends the rest through host memory. `NVL` is the careful setting: only NVLink is direct.
+  `NCCL_P2P_LEVEL=PXB` in `config/engine.env` allows direct copies only below one switch and sends the rest through host memory. `NVL` is the careful setting: only NVLink is direct, and the server gave the same seven answers with it.
 
 Power and clocks are yours to set. The published speeds were measured at 185 W a card, with the memory clock at 1,053 MHz on eight cards and at the stock 877.5 MHz on four.
 

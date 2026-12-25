@@ -25,6 +25,9 @@ ram=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
 store=$(awk -F= '/^VLLM_V41_STORE_.*_RAM_BYTES=/ {s += $2} END {print int(s / 1073741824)}' "$ROOT/config/engine.env")
 [ "$ram" -ge $((64 + store)) ] && ok "$ram GiB of memory" || no "$((64 + store)) GiB of memory: about 64 for the server and $store for saved conversations (VLLM_V41_STORE_*_RAM_BYTES in config/engine.env can be made smaller); here are $ram"
 
+cores=$(cat /sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list | sort -u | wc -l)
+[ "$cores" -ge 12 ] && ok "$cores processor cores" || no "twelve processor cores: each card's worker keeps one for itself (VLLM_V41_WORKER_CORE=1 in config/engine.env; with 0 the server starts with fewer). Here are $cores"
+
 room() {  # FOLDER GB WHAT: the space of a folder that may not be there yet
   local at=$1; while ! [ -d "$at" ]; do at=$(dirname "$at"); done
   local free; free=$(($(df -B1000000000 --output=avail "$at" | tail -1) + $(du -sB1000000000 "$1" 2> /dev/null | cut -f1 || echo 0)))
@@ -38,11 +41,12 @@ if [ -n "$cards" ] && [ -x "$PY" ] && [ -e "$VENV/.packages" ] && [ "${1:-}" != 
   busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader -i "$cards" | wc -l)
   if [ "$busy" != 0 ]; then echo "note     the cards are in use by $busy programs; whether they reach each other was not tried"
   else
-    pairs=$("$PY" -I - "$ROOT/scripts" "$cards" <<'P'
+    level=$(sed -n 's/^NCCL_P2P_LEVEL=//p' "$ROOT/config/engine.env")  # NVL: between the boards nothing goes direct, so nothing is tried there
+    pairs=$("$PY" -I - "$ROOT/scripts" "$cards" "$level" <<'P'
 import sys; sys.path.insert(0, sys.argv[1])
 import cards
 c = [int(x) for x in sys.argv[2].split(",")]; how = cards.links(cards.smi("topo", "-m"))
-p = [(a, b) for a in range(12) for b in range(12) if a != b and (how[c[a], c[b]].startswith("NV") if a // 4 == b // 4 else a % 4 == b % 4 and how[c[a], c[b]] in ("PIX", "PXB"))]
+p = [(a, b) for a in range(12) for b in range(12) if a != b and (how[c[a], c[b]].startswith("NV") if a // 4 == b // 4 else a % 4 == b % 4 and sys.argv[3] != "NVL" and how[c[a], c[b]] in ("PIX", "PXB"))]
 print(",".join(f"{a}:{b}" for a, b in p))
 P
 )

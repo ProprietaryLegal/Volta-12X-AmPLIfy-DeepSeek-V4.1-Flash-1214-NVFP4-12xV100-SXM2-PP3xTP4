@@ -21,7 +21,7 @@ def smi(*arguments: str) -> str:
     try:
         return subprocess.run(["nvidia-smi", *arguments], capture_output=True, text=True, check=True).stdout
     except FileNotFoundError:
-        refuse("nvidia-smi is not there: the NVIDIA driver is not installed (550 or newer, see README, What you need)")
+        refuse("nvidia-smi is not there: the NVIDIA driver is not installed (550 to 580, see RUNNING.md, What you need)")
     except subprocess.CalledProcessError as error:
         refuse(f"nvidia-smi failed: {(error.stdout + error.stderr).strip()[:300]}")
 

@@ -100,6 +100,7 @@ The start script builds `libcores.so`, starts the MPS service, sets the three th
 both. The engine calls this cut a test layout and refuses it unless `VLLM_V41_PP_DIAGNOSTIC_LAYOUT=1` is set (it is in `switches.env`). Loading takes two to four
 minutes. It keeps its own folder for saved chats, because a chat saved by the default build does not fit it.
 
-The figures on this page were taken with our own launcher, whose steps these are. This start script itself has not been run on the cards.
+The figures on this page were taken with our own launcher, whose steps these are. `scripts/start.sh --five-stages` itself was started once
+on our cards, on 2026-12-25, and answered a short test; nothing more was tried with it.
 
 **Power**: this build keeps all three boards busy at once. Do not raise a power limit for it without counting what the twelve cards draw together.

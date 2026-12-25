@@ -555,7 +555,7 @@ def test_gather6_peer_refusal() -> None:
         wire.ForwardStep(14, 5, -17).control(wire.Payload.GATHER6)
 
 
-def test_hop_route_follows_the_pci_tree() -> None:
+def test_hop_route_follows_the_pci_tree(monkeypatch: pytest.MonkeyPatch) -> None:
     """Three boards of a host as sysfs shows them:
     X and Y below one root port, P below another. Every order of stages takes
     its routes from this, a card with itself goes through host memory.
@@ -572,6 +572,8 @@ def test_hop_route_follows_the_pci_tree() -> None:
     assert one_switch(x, y) and one_switch(y, x)
     for a, b in ((x, p), (p, x), (y, p), (p, y), (x, x), (x, other_host_bridge)):
         assert not one_switch(a, b)
+    monkeypatch.setenv("NCCL_P2P_LEVEL", "NVL")  # a host whose bridges stop or damage direct copies
+    assert not one_switch(x, y) and not one_switch(y, x)
 
 
 def test_bulk_switch(monkeypatch: pytest.MonkeyPatch) -> None:

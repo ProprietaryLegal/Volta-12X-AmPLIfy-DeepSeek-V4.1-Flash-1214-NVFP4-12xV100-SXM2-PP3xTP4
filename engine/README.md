@@ -6,6 +6,12 @@
 continuous-integration files that this build does not use are left out. Comment lines that named private hosts, folders or working records were reworded.
 The compiled kernel libraries it loads are built from [`../kernels`](../kernels).
 
+One rule differs from the engine we serve: `NCCL_P2P_LEVEL=NVL` also forbids this build's own direct copies between the boards (`vllm/v1/worker/gpu/v41_hop.py`), as it does NCCL's.
+With the published `PXB` nothing changes.
+
+[`src/tests`](src/tests) has the tests of what these builds changed, 78 files. Run on 2026-12-25 against the engine built from this tree, 76 pass; two of them need a V100. The other two are older than the code
+they test and fail on the engine we serve in the same way: `tests/v1/sample/test_rejection_sampler.py` (4 of 86) and `tests/models/test_deepseek_v41_markov_shard.py` (9 of 15).
+
 Everything of 1Cat-vLLM in it is from before 2026-12-20 and under Apache-2.0; the parts with a licence of their own are listed in [NOTICE](NOTICE).
 
 # How it came about: the kits

@@ -16,15 +16,16 @@ sudo apt-get install -y $(cat config/apt-packages.txt)      # Ubuntu 24.04
 scripts/install.sh                                          # check, compiler, engine, weights, conversion, start, smoke test
 ```
 
-You need twelve V100-SXM2 32 GB on three NVLink boards of four, an NVIDIA driver from 550 to 580, 152 GiB of memory and about 1.3 TB of
-drive ([what it needs](#what-it-needs)). The scripts fetch the rest from its publishers, with fixed versions and checksums: NVIDIA's compiler, the Python packages and the
+You need twelve V100-SXM2 32 GB on three NVLink boards of four, an NVIDIA driver from 550 to 580, twelve processor cores,
+152 GiB of memory and about 1.3 TB of drive ([what it needs](#what-it-needs)). The scripts fetch the rest from its publishers, with fixed versions and checksums: NVIDIA's compiler, the Python packages and the
 checkpoint (429 GB). They build the engine and 36 kernel libraries, convert the weights and compare each converted file with the sha256 of the one
 this build serves. Each step alone, the settings and what to do when something fails: [RUNNING.md](RUNNING.md).
 
-**What was tested, 2026-12-25.** Run in an empty Ubuntu 24.04 container: the compiler, the Python packages, the engine and all 36 kernel libraries build from this
-repository, the result loads, and 34 of the libraries hold the same code as our server's (the other two hold no kernel and differ only through the version of the host compiler). Run from the public checkpoint: the
-dense weights and the drafter's settings, and three of the 40 expert layers, equal to what we serve. **Not run yet:** `install.sh` as one piece, the 429 GB download, the Engram file and the other expert layers, and a
-start on the cards by these scripts; our own server runs the same engine, kernels and switches from its own launcher.
+**What was tested, 2026-12-25.** In an empty Ubuntu 24.04 container a fresh clone from GitHub fetched the compiler and the Python packages and built the engine and all 36 kernel
+libraries. The result loads; 34 of the libraries hold the same code as our server's, the other two hold no kernel and differ only through the version of the host compiler. From the public
+checkpoint the conversion made every model file, the 320 of the experts, the dense weights, the drafter and the Engram tables, each equal to the sha256 of the file we serve. On our twelve cards
+`scripts/install.sh` then ran from its first step to its last, with a container build of the same source, the checkpoint and the converted files already in place: the server was ready after 229 seconds and passed the
+smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. **Not run:** the 429 GB download in one go, and any machine but ours.
 
 Weights: [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
 @ `cfb4d6fa`, made from [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
@@ -218,7 +219,7 @@ not compared. We found no other published four-Spark figures for code or prose.
   cards behind two different PCIe root ports lost about 1 % of the words with no error; `NCCL_P2P_LEVEL=PXB` keeps direct
   copies inside a switch and sends the other hand-off through host memory. `scripts/check.sh` compares full messages between the cards of your machine. The rank order inside a board is part of the arithmetic (large sums are added in FP16
   by rank): `scripts/cards.py` keeps it fixed.
-- An NVIDIA driver from 550 to 580 (580 is the last series for the V100), 152 GiB of memory, and drive space: 30 GB for the build, 429 GB for the checkpoint
+- An NVIDIA driver from 550 to 580 (580 is the last series for the V100), twelve processor cores, 152 GiB of memory, and drive space: 30 GB for the build, 429 GB for the checkpoint
   until it is converted, 415 GB for the converted model, up to 430 GB for saved conversations. The compiler (CUDA 12.8, 12.6 and 12.4) and Python packages come with the scripts.
 - Volta has FP16 tensor cores only: every 4-bit format is decoded in software, so NVFP4 pays by reading fewer bytes.
 

@@ -20,6 +20,9 @@ done < "$SETTINGS"
 for name in BUILD_DIR CHECKPOINT_DIR MODEL_DIR STORE_DIR HOST PORT SERVED_MODEL_NAME CARDS CARD_LIMIT_MIB JOBS; do
   [ -n "${!name:-}" ] || die "config/settings.env: $name is missing; see config/settings.env.example"
 done
+for name in ROOT BUILD_DIR CHECKPOINT_DIR MODEL_DIR STORE_DIR; do
+  [[ ${!name} != *[[:space:]]* ]] || die "there is a space in the folder name \"${!name}\", and the compiler's build files break at it. Clone into another folder, or name another one in config/settings.env"
+done
 VENV=$BUILD_DIR/venv PY=$BUILD_DIR/venv/bin/python
 CUDA_128=$BUILD_DIR/cuda-12.8 CUDA_126=$BUILD_DIR/cuda-12.6 CUDA_124=$BUILD_DIR/cuda-12.4
 

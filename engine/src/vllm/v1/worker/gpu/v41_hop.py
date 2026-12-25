@@ -164,8 +164,9 @@ def _card() -> str:
 
 
 def one_switch(a: str, b: str) -> bool:
-    """Whether two different cards meet below one root port."""
-    return a != b and a.split("/")[3:5] == b.split("/")[3:5]
+    """Whether two different cards meet below one root port and may write to each other there. NCCL_P2P_LEVEL=NVL forbids it, here as in NCCL,
+    for hosts whose PCIe bridges stop such copies or damage them: then host memory lies between the boards."""
+    return os.environ.get("NCCL_P2P_LEVEL") != "NVL" and a != b and a.split("/")[3:5] == b.split("/")[3:5]
 
 
 class _Turns:

@@ -17,6 +17,13 @@ A reader pointed out that the repository published changes without the engine th
 
 No kernel, switch or weight changed, so the published figures stand as they were measured.
 
+Later that day the scripts ran on the cards for the first time, and two readers who had not written them went through the repository. Put right:
+
+- `scripts/check.sh` could say that the driver is missing on a machine with many cards; it now also asks for twelve processor cores and refuses a folder with a space in its name.
+- The folder of saved conversations is made private. The engine refuses an open one, and did so only after loading.
+- `NCCL_P2P_LEVEL=NVL` now also stops the engine's own direct copies between the boards. Before, it reached NCCL only.
+- The conversion of the Engram tables goes on where it was stopped.
+
 ## 2026-12-24, later: the prefill option
 
 New folder [options/prefill-five-stages](options/prefill-five-stages/README.md): the published engine cut into five stages, with its profile, switches, the small
