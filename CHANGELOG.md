@@ -23,6 +23,8 @@ Later that day the scripts ran on the cards for the first time, and two readers 
 - The folder of saved conversations is made private. The engine refuses an open one, and did so only after loading.
 - `NCCL_P2P_LEVEL=NVL` now also stops the engine's own direct copies between the boards. Before, it reached NCCL only.
 - The conversion of the Engram tables goes on where it was stopped.
+- `scripts/convert.sh` ended at the experts ("argument --workers: invalid int value"), after the download and the dense weights. If you were stopped there: `git pull` and
+  start it again, what is finished stays.
 
 ## 2026-12-24, later: the prefill option
 

@@ -7,8 +7,9 @@ need_commands git gcc-14 g++-14 nproc
 if ! [ -f "$MODEL_DIR/complete" ]; then
   while read -r _ _ _ name _; do [ -e "$CHECKPOINT_DIR/$name.ok" ] || die "$name is missing or was not checked in $CHECKPOINT_DIR; run scripts/weights.sh first"; done < <(grep -v '^#' "$ROOT/config/weights.txt")
   mkdir -p "$MODEL_DIR/base"
-  have=$(du -sB1000000000 "$MODEL_DIR" | cut -f1)
+  have=$(du -DsB1000000000 "$MODEL_DIR" | cut -f1)
   need_space "$MODEL_DIR" $((have < 418 ? 418 - have : 0)) "the converted model"
+  cores=$(nproc)  # before the next line: with OMP_NUM_THREADS=1 nproc answers 1
   export OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
   convert() { local program=$1; shift; "$PY" "$ROOT/convert/$program" "$@"; }
 
@@ -29,12 +30,12 @@ if ! [ -f "$MODEL_DIR/complete" ]; then
         cmake --build "$2" --target ggml-base' _ "$BUILD_DIR/llama.cpp" "$ggml" > "$BUILD_DIR/logs/ggml.log" 2>&1 || die "ggml did not compile, see $BUILD_DIR/logs/ggml.log"
     fi
     convert template.py "$BUILD_DIR/template"
-    convert dense.py "$CHECKPOINT_DIR" "$MODEL_DIR/dense.gguf" --template "$BUILD_DIR"/template/*.gguf --ggml "$ggml/bin/libggml-base.so" --threads "$(nproc)"
+    convert dense.py "$CHECKPOINT_DIR" "$MODEL_DIR/dense.gguf" --template "$BUILD_DIR"/template/*.gguf --ggml "$ggml/bin/libggml-base.so" --threads "$cores"
   fi
 
   if ! [ -f "$MODEL_DIR/experts/manifest.json" ]; then
     # A process needs about 1 GB of memory and one core. Stopped halfway, it goes on with the layer it was at.
-    workers=$(awk -v cores="$(nproc)" '/MemAvailable/ {m = int($2 / 2097152); w = m < cores ? m : cores; print w < 1 ? 1 : w > 40 ? 40 : w}' /proc/meminfo)
+    workers=$(awk -v cores="$cores" '/MemAvailable/ {m = int($2 / 2097152); w = m < cores ? m : cores; print (w < 1 ? 1 : w > 40 ? 40 : w)}' /proc/meminfo)
     say "the routed experts, 40 layers, $workers processes"
     convert experts.py "$CHECKPOINT_DIR" "$MODEL_DIR/experts" --schema "$ROOT/engine/src/vllm/model_executor/layers/fused_moe/experts/expert_pack576.py" --workers "$workers"
   fi

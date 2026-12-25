@@ -23,9 +23,10 @@ this build serves. Each step alone, the settings and what to do when something f
 
 **What was tested, 2026-12-25.** In an empty Ubuntu 24.04 container a fresh clone from GitHub fetched the compiler and the Python packages and built the engine and all 36 kernel
 libraries. The result loads; 34 of the libraries hold the same code as our server's, the other two hold no kernel and differ only through the version of the host compiler. From the public
-checkpoint the conversion made every model file, the 320 of the experts, the dense weights, the drafter and the Engram tables, each equal to the sha256 of the file we serve. On our twelve cards
+checkpoint the programs in `convert/` made every model file, the 320 of the experts, the dense weights, the drafter and the Engram tables, each equal to the sha256 of the file we serve. On our twelve cards
 `scripts/install.sh` then ran from its first step to its last, with a container build of the same source, the checkpoint and the converted files already in place: the server was ready after 229 seconds and passed the
-smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. **Not run:** the 429 GB download in one go, and any machine but ours.
+smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. **Not run:** the 429 GB download in one go,
+`scripts/convert.sh` as one piece on the real files (its programs were started one by one), and any machine but ours.
 
 Weights: [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
 @ `cfb4d6fa`, made from [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
