@@ -71,13 +71,11 @@ Writing is slower, among other things because every round now crosses four hand-
 
 ## What it needs beyond the default build
 
-Everything in [RUNNING.md](../../RUNNING.md), section 0, with the same limits on what is published: the kit's libraries are built from source, and the
-conversation store's modules are withheld. The engine files are the ones of [`kit/PP3KIT23-over-cut`](../../kit/PP3KIT23-over-cut/); nothing in them
-changes. In this folder:
+The default build, installed and converted ([RUNNING.md](../../RUNNING.md)). Engine, kernels and weights are the same. In this folder:
 
 | File | What it is |
 |---|---|
-| [`profile.yaml`](profile.yaml) | the server's profile: five stages, twenty workers, four chats |
+| [`serve.yaml.in`](serve.yaml.in) | the server's settings: five stages, twenty workers, four chats |
 | [`switches.env`](switches.env) | the switches that differ from the default list |
 | [`cores.c`](cores.c) | a small library, loaded first, that tells every CUDA library the card's true size |
 | [`check_cores.py`](check_cores.py) | reads the server's log: did all twenty workers load it |
@@ -93,33 +91,15 @@ Two workers share a card under NVIDIA MPS, and three things hold that together. 
 
 ## Start
 
-These are our launcher's steps in their order, shortened by hand; the block as printed has not been run. Order the twelve cards board by board: first, second,
-third board of the table above. The board that carries stages 1 and 5 must come first.
-
 ```sh
-gcc -O2 -shared -fPIC -o libcores.so cores.c -ldl
-
-export CUDA_DEVICE_ORDER=PCI_BUS_ID
-export CUDA_MPS_PIPE_DIRECTORY=<build>/mps CUDA_MPS_LOG_DIRECTORY=<build>/mps/log
-mkdir -m 700 "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
-nvidia-cuda-mps-control -d                       # before CUDA_VISIBLE_DEVICES is set: it must see every card
-
-export NCCL_P2P_LEVEL=PXB                        # on our host; see RUNNING.md
-export CUDA_MPS_ACTIVE_THREAD_PERCENTAGE=97
-export CUDA_VISIBLE_DEVICES=<the twelve cards, board by board>
-set -a; . <the default list of RUNNING.md, without its three lines named in switches.env>; . switches.env; set +a
-
-# the library goes to the server only, never to the MPS service
-LD_PRELOAD=$PWD/libcores.so V41_CARD_CORES=80 \
-    python -m vllm.entrypoints.openai.api_server --config profile.yaml > server.log 2>&1
-
-python3 check_cores.py server.log 20             # in a second shell, once the server is up
+scripts/start.sh --five-stages
+scripts/stop.sh
 ```
 
-The engine calls this cut a test layout and refuses it unless `VLLM_V41_PP_DIAGNOSTIC_LAYOUT=1` is set (it is in `switches.env`). Loading takes two to four
-minutes. Give this build its own folder for saved chats: a chat saved by the default build does not fit it.
+The start script builds `libcores.so`, starts the MPS service, sets the three things above, starts the server and checks its log with `check_cores.py`; the stop script ends
+both. The engine calls this cut a test layout and refuses it unless `VLLM_V41_PP_DIAGNOSTIC_LAYOUT=1` is set (it is in `switches.env`). Loading takes two to four
+minutes. It keeps its own folder for saved chats, because a chat saved by the default build does not fit it.
 
-**Stop**: wait until no request runs, send the server's process group SIGTERM, then end the MPS service with
-`echo "quit -t 30" | nvidia-cuda-mps-control` and check that all twelve cards are at 0 MiB.
+The figures on this page were taken with our own launcher, whose steps these are. This start script itself has not been run on the cards.
 
 **Power**: this build keeps all three boards busy at once. Do not raise a power limit for it without counting what the twelve cards draw together.

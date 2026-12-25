@@ -1,9 +1,8 @@
-# Operations
+# Operations of the 1017 build (history)
 
-How the twelve-card build is installed, started, checked and stopped, for a reader with twelve V100-SXM2 32 GB cards
-of their own. Our window driver and launcher are not in this release ([NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md));
-this page describes what they do, so that the same steps can be followed with your own scripts. Paths are
-placeholders: `<build>` is the build's own directory, `<models>` the model files.
+How the build of November 2026 was installed, checked before it served, and stopped. To run the build of today, follow [../RUNNING.md](../RUNNING.md):
+its scripts install, start and stop the server. The rule that a server is checked on a test port before it serves is still ours, and this page is where it is
+written down. Paths are placeholders.
 
 ## What you need
 
@@ -22,8 +21,7 @@ and [RUNNING.md](../RUNNING.md), which gives the twenty adopted lines as served.
     bash kit/PP3KIT9S-over-cut/apply.sh <build>/engine/src/vllm <build>/engine/venv/lib/python3.12/site-packages/vllm <backup>
 
 Only while nothing serves from those trees. It refuses unless every file it replaces has its base sha256. Kits 9X to
-11 are published without their `apply.sh`, the conversation store's modules and their compiled libraries
-([NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md)); their `MANIFEST`s list every row.
+11 are published without their `apply.sh`, the conversation store's modules and their compiled libraries; their `MANIFEST`s list every row, and [`engine/src`](../engine/src) has them applied.
 
 ## The profile
 

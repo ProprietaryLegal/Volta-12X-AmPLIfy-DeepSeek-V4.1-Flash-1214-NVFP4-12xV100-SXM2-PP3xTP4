@@ -2,8 +2,8 @@
 
 How the twelve-card build is laid out and why. Sources: the build plan
 sections 2 to 7 and 9 (through Amendment 31), the kit `kit/PP3KIT6c-over-cut`, the launcher `run/swap_arm12.sh`,
-the window driver `window/run_window_pp3.sh` and the split-count report (not in this first release). The plan,
-the launcher and the window driver are not in this first release ([NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md));
+the window driver `window/run_window_pp3.sh` and the split-count report (not in this first release). The plan
+and the window driver are not published ([NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md)), the launcher's place is taken by `scripts/start.sh`;
 the names are kept so that the record reads as it was written.
 Labels: **READ** = read in code or a document named on the line; **ARITHMETIC** = computed from measured or read
 values; **MEASURED** = a window on the cards, named; **ESTIMATED** = a model, with its basis.

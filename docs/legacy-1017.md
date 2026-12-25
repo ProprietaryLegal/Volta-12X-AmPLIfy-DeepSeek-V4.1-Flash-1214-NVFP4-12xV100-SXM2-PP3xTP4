@@ -4,6 +4,7 @@ This page is the repository's front page as it stood at its fifth release, moved
 DeepSeek-V4.1-Flash-1214 (2026-12-17). Every figure on it was measured on the 1017 weights and earlier kits; none is a
 figure of the 1214 build. Links point to the files as they are now. Other records of the 1017 build:
 
+- the build of today is run by the scripts of this repository ([../RUNNING.md](../RUNNING.md)); the steps below are history;
 - [measurements.md](measurements.md), [measurements-2026-11-18.md](measurements-2026-11-18.md),
   [measurements-2026-11-19-morning.md](measurements-2026-11-19-morning.md): every measured table of that build;
 - [benchmarks.md](benchmarks.md): the community benchmark sets (HumanEval+, MBPP+, MATH-500, GSM8K, MMLU, MMLU-Pro,

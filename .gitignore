@@ -1,19 +1,14 @@
+# What the scripts make in this folder.
+/build/
+/models/
+/store/
+/config/settings.env
 __pycache__/
 *.pyc
-build/
-*.pt
-*.npz
-*.npy
-*.jsonl
-*.bin
-*.gguf
+# Never in this repository: weights, compiled libraries, captures.
 *.safetensors
-logs/
-private/
-packs/
-models/
-# the kits' model-package files are part of the published engine change, not model weights
-!kit/*/files/models/
-state/
-cache/
+*.gguf
 *.so
+*.whl
+/logs/
+/private/

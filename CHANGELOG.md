@@ -3,6 +3,20 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-25: the repository is complete and installs itself
+
+A reader pointed out that the repository published changes without the engine they belong to, so nobody could run it. That was right. Now it holds everything:
+
+- [`engine/src`](engine/src), the whole engine that serves, the conversation store included; no kit has to be applied to anything.
+- [`kernels/`](kernels), the source of all 36 kernel libraries with one table of flags and one program that builds them. Four build scripts in
+  `kit/PP3KIT23-over-cut/lib` had wrong flags; the table replaces them.
+- [`convert/`](convert), from the public checkpoint to the files the server reads, in one pass, without our routing tally. Each file is compared with the sha256 of
+  the one this build serves.
+- [`scripts/`](scripts) and [`config/`](config): check, compiler, build, download, conversion, start, stop, smoke test, and `install.sh` for all of them.
+- [RUNNING.md](RUNNING.md) is new. The steps of the November build moved to [docs/running-1017.md](docs/running-1017.md).
+
+No kernel, switch or weight changed, so the published figures stand as they were measured.
+
 ## 2026-12-24, later: the prefill option
 
 New folder [options/prefill-five-stages](options/prefill-five-stages/README.md): the published engine cut into five stages, with its profile, switches, the small

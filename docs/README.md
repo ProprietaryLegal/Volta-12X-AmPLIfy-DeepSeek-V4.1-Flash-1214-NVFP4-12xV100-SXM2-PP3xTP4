@@ -5,10 +5,11 @@
 | [../README.md](../README.md) | the front page: the 1214 build, its speed, the four-Spark comparison, what it needs, how it works, limits |
 | [speed-1214.md](speed-1214.md) | every speed cell of the 1214 bench, and the same cells before and after the last release, written by `tools/speed_tables.py` |
 | [legacy-1017.md](legacy-1017.md) | the 1017 build's front page as it stood at the fifth release: every release's changes and figures, results, quality benchmarks, served settings, what did not work |
-| [../RUNNING.md](../RUNNING.md) | how the build is run: the engine and the kit, the cards and the model files, the profile and the switches, the two-part start, the stop, a test window and its judges, the CPU checks |
+| [../RUNNING.md](../RUNNING.md) | how the build is run: one command, or step by step; what you need, settings, the cards, the conversion, what to do when something fails |
+| [running-1017.md](running-1017.md) | how the build of November 2026 was run, and how a change was tested before it served |
 | [../options/prefill-five-stages/README.md](../options/prefill-five-stages/README.md) | the prefill option: five stages on the same cards and engine, its speed against the default build, what is worse and not settled, profile, switches and start |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | three stages and their cuts, what crosses a boundary, the scheduler's spacing rule, slots, prompt chunks and the two sources of another rounding, memory per stage, the card limit, the kits, serving without checks on the public port |
-| [OPERATIONS.md](OPERATIONS.md) | how the build is installed, started, checked and stopped |
+| [OPERATIONS.md](OPERATIONS.md) | how the build of November 2026 was installed, checked and stopped |
 | [measurements.md](measurements.md) | the parts of the eighth release measured alone, then every measured figure with its window, power limit and conditions; predictions against results; the README's narrative of the fourth release (what worked, what did not, what was in progress), moved here unchanged |
 | [measurements-2026-11-19-morning.md](measurements-2026-11-19-morning.md) | the bench and prefix-sharing measure of the morning of 2026-11-19 on the ten-line set (kit 9S before the split count), moved from the measurements page unchanged |
 | [measurements-2026-11-18.md](measurements-2026-11-18.md) | the bench and prefix-sharing measure of 2026-11-18 on the set before that (kit 9N), moved from the measurements page unchanged |
@@ -21,9 +22,9 @@
 | the split-count report (not in this first release; its findings are in `ARCHITECTURE.md` section 6 and `measurements.md`) | why the same layer-0 rows differ between tail chunks of 2,292 and 2,308 rows: the multiply library's split count |
 | [../research/TWELVE-CARD-RESEARCH.md](../research/TWELVE-CARD-RESEARCH.md) | this build's own findings, and where each is written down |
 | [../research/TWELVE-CARD-TIME-BUDGET.md](../research/TWELVE-CARD-TIME-BUDGET.md) | where the time of a read, a turn and a decode round goes on three stages (window t1) |
-| [../engine/README.md](../engine/README.md) | every kit with its engine commit, what it is and its state |
+| [../engine/README.md](../engine/README.md) | the engine's source tree and where it comes from; every kit with its state |
 | [../tools/README.md](../tools/README.md) | the published judges and probes |
-| [../NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md) | what this first release leaves out |
+| [../NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md) | what we have around the build that is not here, none of it needed to run it |
 
 "Amendment N" and "PLAN section N" in these documents name entries of the build's plan, which is not in this first
 release; every window's result is in `measurements.md` and `history.md`.

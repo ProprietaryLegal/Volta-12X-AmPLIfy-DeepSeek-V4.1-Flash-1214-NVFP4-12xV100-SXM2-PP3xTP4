@@ -1,4 +1,17 @@
-# Engine changes of this build
+# The engine
+
+[`src/`](src) is the whole engine that serves: [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM) at the merge of
+[#1277](https://github.com/1CatAI/1Cat-vLLM/pull/1277) (`899e9ed`, 2026-10-27) with the changes of PLI Labs' eight-card and twelve-card builds, kit
+`PP3KIT23-over-cut` and the conversation store included. `scripts/build.sh` compiles it; nothing has to be applied to it. Upstream's tests, documentation and
+continuous-integration files that this build does not use are left out. Comment lines that named private hosts, folders or working records were reworded.
+The compiled kernel libraries it loads are built from [`../kernels`](../kernels).
+
+Everything of 1Cat-vLLM in it is from before 2026-12-20 and under Apache-2.0; the parts with a licence of their own are listed in [NOTICE](NOTICE).
+
+# How it came about: the kits
+
+What follows is the record of the releases. Until 2026-12-24 this repository published only the changes, as kits of files, and not the tree they
+belong to. The kits stay in [`../kit`](../kit) as history.
 
 The build serves from its own copy of the engine of our eight-card build, Volta Max uPLIft (commit `f20d155`: the
 baseline `a7b0ebf` plus that build's draft-cut kit). It descends from 1Cat-vLLM
@@ -8,7 +21,7 @@ expert path of Volta Max uPLIft. Every change for twelve cards reaches that tree
 `rollback.sh` and `files/`. A kit is applied to both the engine's source tree and the venv's site-packages,
 verified file by file, and can be taken out byte for byte.
 
-The kit files are whole engine files. Their base is the eight-card engine, which is not published as a tree; the
+The kit files are whole engine files. Their base is the eight-card engine; the
 `MANIFEST`'s base sha256 identifies each file it replaces. In this published copy, comment lines that named a
 private working repository, host, folder or reviewer were reworded (kit 8: the scheduler and model-runner files;
 kits 9L, 9M and 9N: those two, the token-cache renderer and the multi-sequence scheduler file, and in 9N the two
@@ -18,7 +31,7 @@ a private plan, the host or a client program, seven rows in 9W and thirteen in e
 file is recomputed (a header line in each `MANIFEST` says so), so the digests differ from the serving tree's by those
 comment bytes only; the code is unchanged. Kits 9X to 11 are published without the conversation store's eight modules,
 their `apply.sh` and their compiled libraries; their `MANIFEST` rows stay, with the sha256 of the withheld files, and each
-kit's README lists them ([NOT-YET-PUBLISHED.md](../NOT-YET-PUBLISHED.md)).
+kit's README lists them; in [`src/`](src) they are present.
 
 | Kit (`kit/`) | Engine commit | What it is | State |
 |---|---|---|---|
@@ -63,7 +76,7 @@ control header (kit 11) are on by their kits' defaults and are not lines.
 `models/deepseek_v41/{card_limit.py (new), contract.py, dense_tm.py, model.py, pp_commit.py, slots.py}`,
 `v1/core/sched/{scheduler.py, v41_multi_seq.py}`, `v1/worker/gpu/{model_runner.py, v41_multi_seq_state.py}`.
 
-## Installing
+## How a kit was installed
 
     bash kit/PP3KIT9S-over-cut/apply.sh <engine-src>/vllm <venv>/lib/python3.12/site-packages/vllm <backup-dir>
 
@@ -71,7 +84,7 @@ It refuses unless every file it replaces has its base sha256 in both trees, save
 directory, copies the new files and checks every result. `rollback.sh` restores the backup. Install only while
 nothing serves from those trees. The serving profile then needs `VLLM_PP_LAYER_PARTITION=14,14,12`, pipeline
 parallel size 3 and tensor parallel size 4 ([docs/OPERATIONS.md](../docs/OPERATIONS.md)). Kits 9X to 11 cannot be
-installed whole from this repository: their store modules, compiled libraries and `apply.sh` are withheld.
+installed whole from `kit/`; `src/` has them applied.
 
 ## The conversation store
 
@@ -82,7 +95,7 @@ larger turns in the four-chat rehearsal 4.718 and 3.722 s with the store on agai
 since: two pinned 40,000-token hits gave their first token in 0.45 s, and the rehearsal's larger turns took a median
 4.47 s to their first token, 0.41 s more than b4a's (PREDICTED 0.1 to 1.1 s). At a full 400 GiB conversation tier its
 per-step statistics slowed the server sevenfold (2026-11-22), fixed by kit 9Z. Its hooks in the scheduler, worker,
-model and API files are in the published kits; its eight own modules are withheld.
+model and API files and its eight own modules are in `src/`.
 
 ## Switches that are not kits
 
@@ -100,6 +113,5 @@ model and API files are in the published kits; its eight own modules are withhel
 
 ## Tests
 
-CPU tests of the kit are in `tests/models/`; they run inside an engine tree with the kit applied
-(`pytest --noconftest tests/models`). A kit's test must go through the server's real entry point: two kits of
+The engine's CPU tests for this build are in [`src/tests`](src/tests). A kit's test must go through the server's real entry point: two kits of
 2026-11-17 passed CPU tests that did not, and failed on the cards (windows s1 and w4).

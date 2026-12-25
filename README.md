@@ -5,13 +5,30 @@ Built by **Nick Mermiges, Esq.**, founder of [PLI Labs](https://proprietarylegal
 DeepSeek-V4.1-Flash-1214 served from twelve Tesla V100 cards: three pipeline stages of four tensor-parallel cards, all
 15,360 routed experts in NVFP4 in card memory, eight slots for chats of up to 524,288 tokens, DSpark speculative decoding, and
 vLLM's OpenAI and Anthropic APIs. The engine is PLI Labs' copy of [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), the
-SM70 fork of vLLM; every change for this build is a kit of whole engine files in [`kit/`](kit/). This repository holds
-no weights and no compiled libraries, and it downloads nothing.
+SM70 fork of vLLM; its whole source with every change of this build is in [`engine/src`](engine/src), the kernels are in [`kernels/`](kernels).
+
+## Run it
+
+```sh
+git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 volta-12x
+cd volta-12x
+sudo apt-get install -y $(cat config/apt-packages.txt)      # Ubuntu 24.04
+scripts/install.sh                                          # check, compiler, engine, weights, conversion, start, smoke test
+```
+
+You need twelve V100-SXM2 32 GB on three NVLink boards of four, an NVIDIA driver from 550 to 580, 152 GiB of memory and about 1.3 TB of
+drive ([what it needs](#what-it-needs)). The scripts fetch the rest from its publishers, with fixed versions and checksums: NVIDIA's compiler, the Python packages and the
+checkpoint (429 GB). They build the engine and 36 kernel libraries, convert the weights and compare each converted file with the sha256 of the one
+this build serves. Each step alone, the settings and what to do when something fails: [RUNNING.md](RUNNING.md).
+
+**What was tested, 2026-12-25.** Run in an empty Ubuntu 24.04 container: the compiler, the Python packages, the engine and all 36 kernel libraries build from this
+repository, the result loads, and 34 of the libraries hold the same code as our server's (the other two hold no kernel and differ only through the version of the host compiler). Run from the public checkpoint: the
+dense weights and the drafter's settings, and three of the 40 expert layers, equal to what we serve. **Not run yet:** `install.sh` as one piece, the 429 GB download, the Engram file and the other expert layers, and a
+start on the cards by these scripts; our own server runs the same engine, kernels and switches from its own launcher.
 
 Weights: [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
 @ `cfb4d6fa`, made from [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
-@ `8108c1f4` (MIT). The experts, dense weights, Engram table, drafter and tokenizer are converted from that pack by
-private tools into the record formats the kit reads.
+@ `8108c1f4` (MIT). The experts, dense weights, Engram table and drafter are converted from that pack by [`convert/`](convert).
 
 ## Speed
 
@@ -199,12 +216,10 @@ not compared. We found no other published four-Spark figures for code or prose.
 - Optional: a higher memory clock, on cards that pass its tests. How ours is set and checked at boot, and the card that failed: [v100-memory-clock](https://github.com/ProprietaryLegal/v100-memory-clock).
 - PCIe ACS redirect cleared above the cards (with it set, card-to-card copies hang). On our host, direct copies between
   cards behind two different PCIe root ports lost about 1 % of the words with no error; `NCCL_P2P_LEVEL=PXB` keeps direct
-  copies inside a switch and sends the other hand-off through host memory. Check your own topology with a full-message
-  comparison before trusting it. The rank order inside a board is part of the arithmetic (large sums are added in FP16
-  by rank): keep it fixed.
-- The base engine at commit `f20d155` (1Cat-vLLM [#1277](https://github.com/1CatAI/1Cat-vLLM/pull/1277) with PLI Labs'
-  eight-card patch series), Python 3.12, CUDA 12.x (13 dropped Volta), with kit `PP3KIT23-over-cut` applied to both its
-  source tree and its venv ([engine/README.md](engine/README.md)).
+  copies inside a switch and sends the other hand-off through host memory. `scripts/check.sh` compares full messages between the cards of your machine. The rank order inside a board is part of the arithmetic (large sums are added in FP16
+  by rank): `scripts/cards.py` keeps it fixed.
+- An NVIDIA driver from 550 to 580 (580 is the last series for the V100), 152 GiB of memory, and drive space: 30 GB for the build, 429 GB for the checkpoint
+  until it is converted, 415 GB for the converted model, up to 430 GB for saved conversations. The compiler (CUDA 12.8, 12.6 and 12.4) and Python packages come with the scripts.
 - Volta has FP16 tensor cores only: every 4-bit format is decoded in software, so NVFP4 pays by reading fewer bytes.
 
 ## How it works
@@ -220,17 +235,18 @@ not compared. We found no other published four-Spark figures for code or prose.
   order of the path it replaces; each is a default-off switch ([kit README](kit/PP3KIT23-over-cut/README.md)).
 - Data between cards goes by our own kernels where they beat NCCL, checked word for word on the cards; where two boards sit
   behind different PCIe root ports it goes through host memory, never directly.
-- A serving form that never serves while it checks: the checks run on a test port and write a record; the serving boot
-  refuses bytes the record does not name ([RUNNING.md](RUNNING.md), [docs/OPERATIONS.md](docs/OPERATIONS.md)).
 
-## Kits and running it
+## What is in this repository
 
-[`kit/PP3KIT23-over-cut`](kit/PP3KIT23-over-cut/) serves 1214: 176 files, 117 published (re-cut 2026-12-24). Withheld, as in the kits before it:
-the conversation store's modules, the compiled libraries (build them from its `lib/`) and the pack tool's `apply.sh`.
-Earlier kits, back to the first three-stage kit, are in `kit/` with their states in [engine/README.md](engine/README.md).
-[RUNNING.md](RUNNING.md) gives the steps and the switches that serve. Our launcher and window driver name our host's
-layout and are not published ([NOT-YET-PUBLISHED.md](NOT-YET-PUBLISHED.md)). `make test` runs the CPU tests,
-`make check` the data-boundary scan.
+| Folder | What it is |
+|---|---|
+| [`engine/src`](engine/src) | the engine that serves, whole: 1Cat-vLLM with every change of this build, the conversation store included ([engine/README.md](engine/README.md)) |
+| [`kernels/`](kernels) | the source of the 36 kernel libraries, the table of their build flags and one program that builds them |
+| [`convert/`](convert) | from the public checkpoint to the files the server reads |
+| [`scripts/`](scripts), [`config/`](config) | install, start, stop, smoke test; settings, switches, checksums |
+| [`docs/`](docs), [`tools/`](tools), [`tests/`](tests) | measurements, history, our judges and probes. `make test` runs their CPU tests |
+| [`kit/`](kit) | history: each release's changes as a set of files. Nothing in it is needed to run the build; the [page of kit 23](kit/PP3KIT23-over-cut/README.md) explains every switch |
+| [`options/prefill-five-stages`](options/prefill-five-stages/README.md) | the experimental option above |
 
 ## Quality, as tested on 1214
 
@@ -239,6 +255,11 @@ prefix-cache checks pass. No benchmark set for answer quality has been run on 12
 
 ## Limits
 
+- **A bare "Hi" often gets a broken answer.** Without a system prompt, 17 of 36 short greetings to this build came back with stray line breaks or tags ("Hi" 9 of
+  12, "Hello" 8 of 12, "Good morning" 0 of 12; 2026-12-24). This is a fault of the 1214 weights, not of the installation: others report it on other engines,
+  [sglang #58929](https://github.com/sgl-project/sglang/pull/58929) and [vLLM #77409](https://github.com/vllm-project/vllm/pull/77409), both open on that day. Longer first
+  messages are the way round it: with the same model on other cards of ours, our check marked none of 94 prompts of 20 tokens or more as broken and left two open.
+  This build has no fix for it.
 - Prompts released together share one reading speed, so the last first token waits for all of them (see the tables).
 - A cached or restored turn is not token-identical to a cold read of the same text: the new rows are read in another
   chunk, so the four-card sums round in another order.
@@ -262,8 +283,8 @@ serving of your own, from the hardware to the measured stack: [proprietarylegal.
 
 ## Licence and credits
 
-Original documentation and code are Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)); kit files are whole engine files
-of 1Cat-vLLM and vLLM and keep their licence. Thanks to DeepSeek (the model, the drafter, the Engram design, the 1214
+Original documentation and code are Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)); the engine is 1Cat-vLLM and vLLM with our changes and
+keeps their licence, and parts of it have their own ([LICENSES](LICENSES)). Thanks to DeepSeek (the model, the drafter, the Engram design, the 1214
 encoder), LibertAIDAI (the 1214 NVFP4 pack), NVIDIA (the 1017 NVFP4 pack), 1CatAI and the authors of 1Cat-vLLM's SM70
 work, Dennis Vertzyas ([v100-skinny](https://github.com/dnv2003/v100-skinny)), ISTA-DASLab, ggml, OpenMMLab and the vLLM
 project. Every source: [CREDITS.md](CREDITS.md).

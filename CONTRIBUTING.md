@@ -4,9 +4,9 @@ Bug reports, measurements on other V100 hosts, corrections to our numbers or cre
 
 ## Reporting a bug
 
-Open an issue on [Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4/issues). Include the kit
-(`patches/CURRENT` or the `MANIFEST` you applied), the per-stage reserves in your profile, the loader lines that report the
-hot and cold expert counts and the card-memory lines after warm-up, the engine log lines around the failure, and your GPU, clock and power settings.
+Open an issue on [Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4](https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4/issues). Include the output of
+`scripts/check.sh`, the commit you cloned, what you changed in `config/`, the lines of `build/run/server.log` (or of the log in `build/logs/`) around the
+failure, and your GPU, clock and power settings.
 Please remove addresses, host names and anything from your prompts that you would not post publicly.
 
 Problems in the underlying engine belong upstream: [1CatAI/1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), or our
@@ -26,7 +26,7 @@ ESTIMATED with the arithmetic shown.
 - One change per pull request, with the reason in the description.
 - A change that affects serving needs a before-and-after on V100 hardware (the accepted long prompts token for token, or
   closeness to the reference where the change alters rounding), or a clear statement that it has none yet; we can run it on ours.
-- Keep the engine's licence and headers on any file you modify; add new sources to [CREDITS.md](CREDITS.md) and [NOTICE](NOTICE).
+- Keep the engine's licence and headers on any file you modify; change the engine in `engine/src` and kernels in `kernels/`, not in `kit/`; add new sources to [CREDITS.md](CREDITS.md) and [NOTICE](NOTICE).
 - Do not add prompts, outputs, logs, tallies or caches from real use.
 
 By contributing you agree that your contribution is licensed under Apache-2.0, like the rest of the original code.
