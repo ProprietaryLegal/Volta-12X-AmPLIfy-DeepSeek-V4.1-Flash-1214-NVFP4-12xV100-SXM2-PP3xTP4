@@ -13,7 +13,7 @@ case "$system" in "Ubuntu 24.04"*) ok "$system" ;; *) echo "note     this is $sy
 lost=(); for c in curl tar xz sha256sum git python3.12 gcc-14 g++-14 gcc-13 g++-13 patch objdump ss setsid; do command -v "$c" > /dev/null || lost+=("$c"); done
 [ "${#lost[@]}" = 0 ] && ok "programs for the build" || no "programs: ${lost[*]}. On Ubuntu 24.04: sudo apt-get install -y \$(cat config/apt-packages.txt)"
 
-if driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2> /dev/null | head -1) && [ -n "$driver" ]; then
+if driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2> /dev/null | sed -n 1p) && [ -n "$driver" ]; then
   major=${driver%%.*}
   if [ "$major" -ge 550 ] && [ "$major" -le 580 ]; then ok "NVIDIA driver $driver (this build was run on 580.159.03)"
   else no "an NVIDIA driver from 550 to 580: 580 is the last series that knows the V100. Here is $driver"; fi
