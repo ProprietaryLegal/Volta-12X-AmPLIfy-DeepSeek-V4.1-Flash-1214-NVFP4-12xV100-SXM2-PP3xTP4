@@ -12,7 +12,7 @@ With the published `PXB` nothing changes.
 [`src/tests`](src/tests) has the tests of what these builds changed, 78 files. Run on 2026-12-25 against the engine built from this tree, 76 pass; two of them need a V100. The other two are older than the code
 they test and fail on the engine we serve in the same way: `tests/v1/sample/test_rejection_sampler.py` (4 of 86) and `tests/models/test_deepseek_v41_markov_shard.py` (9 of 15).
 
-Everything of 1Cat-vLLM in it is from before 2026-12-20 and under Apache-2.0; the parts with a licence of their own are listed in [NOTICE](NOTICE).
+Everything of 1Cat-vLLM in it is from before 2026-12-15 and under Apache-2.0; the parts with a licence of their own are listed in [NOTICE](NOTICE).
 
 # How it came about: the kits
 
@@ -114,8 +114,8 @@ model and API files and its eight own modules are in `src/`.
 - `VLLM_V41_PP_LOOP_STATS=64`: the engine core's own counters, printed every 64 answers (kit 9L and later). A
   diagnostic; an adopted line since window x2 (it changes no step).
 - `VLLM_V41_PP_LEAN_HANDOFF=1` (kits 9Q and 9T) and `VLLM_V41_EXPERT_PACKED576=1` (kits 9R and 9U): the switches of
-  two failed windows, adopted lines since window x2 on the owner's decision; the packed switch also needs packs re-cut
-  by a private tool and the library under `lib/v41qpn576/`. `VLLM_V41_TP_EXACT_SUM=1` (kit 9V) stays off.
+  two failed windows, adopted lines since window x2 on the owner's decision; the packed switch also needs the packs
+  that `convert/experts.py` writes and the library under `lib/v41qpn576/`. `VLLM_V41_TP_EXACT_SUM=1` (kit 9V) stays off.
 
 ## Tests
 

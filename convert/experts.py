@@ -15,7 +15,7 @@ import json
 import sys
 import time
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 
@@ -147,6 +147,8 @@ def main() -> None:
             started = time.monotonic()
             try:
                 one_layer(a.checkpoint, a.out, layer, pool, 2 * a.workers)
+            except BrokenExecutor:
+                sys.exit("experts.py: Linux ended one of the processes, most likely for lack of memory. Free some and start scripts/convert.sh again; finished layers are kept")
             except (OSError, ValueError) as error:
                 pool.shutdown(cancel_futures=True)
                 sys.exit(f"experts.py: {error}")

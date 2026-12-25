@@ -79,7 +79,7 @@ The 1017 build (until 2026-12-16):
     kernels are our own.
   - The engine's push all-reduce (`custom_all_reduce.cuh`, Apache-2.0): the flag and fence order our exchange kernels follow.
   - Every author Volta sPLIt credits for its patch series: see its
-    [CREDITS.md](https://github.com/ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4/blob/main/CREDITS.md).
+    [CREDITS.md](https://github.com/ProprietaryLegal/Volta-8X-AmPLIfy-DeepSeek-V4.1-Flash-1214-EXL3-8xV100-SXM2-PP2xTP4/blob/volta-split-1017/CREDITS.md).
 - **Dennis Vertzyas** ([dnv2003/v100-skinny](https://github.com/dnv2003/v100-skinny), MIT kernels and docs,
   Apache-2.0 fork patches): the QPN W4A16 kernels and their prepack, which reach the engine through #742, and the
   Volta bandwidth findings (the read ceiling of about 879 GB/s). Copies of some of its files are in the Volta research hub,
@@ -89,8 +89,8 @@ The 1017 build (until 2026-12-16):
   2026-11-17). Its dispatch picks the split count of a multiply from the row count; this build found that on the
   cards and uses the library's own switch `TM_GEMM_TUNE` in its arm G (windows g1 and t1).
   `tools/tm_dispatch_emulation.py` re-implements that dispatch's cost model in Python to predict the split counts.
-  The licence of the carried TurboMind sources is that of lmdeploy; the folder in the engine tree carries no
-  licence file, so check lmdeploy's own repository before reusing them.
+  The carried TurboMind sources are under lmdeploy's licence, Apache-2.0
+  ([engine/LICENSES/LICENSE.lmdeploy](engine/LICENSES/LICENSE.lmdeploy)).
 - **vLLM** ([vllm-project/vllm](https://github.com/vllm-project/vllm), Apache-2.0): the serving engine underneath,
   and its torch-profiler hooks used by the time budget (arm T). Kit 23's detokenizer tail is vLLM
   [#67153](https://github.com/vllm-project/vllm/pull/67153) with the docstring of
@@ -114,7 +114,7 @@ The 1017 build (until 2026-12-16):
   ISTA-DASLab, 1CatAI and the authors of its patch series, vLLM, Phil Tompkins, TensorFold, sudoingX, Dennis
   Vertzyas) apply to everything this build runs on.
 - **The conversation store and pinned-prefix cache** (PLI Labs, a private working repository): the store's kit that
-  sits over kit 6c in this build's trees (store off in what serves), its test tools and its rule. Its whole server
+  sits over kit 6c in this build's trees (on in what serves), its test tools and its rule. Its whole server
   test list passed on this build in window st4.
 
 ## Research

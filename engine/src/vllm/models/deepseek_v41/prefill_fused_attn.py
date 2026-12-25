@@ -4,7 +4,8 @@
 sparse attention.
 
 The kernel is philbert440/deepseek-v4.1-v100 ``csrc/ds41_sparse_prefill_sm70.cu``
-(Apache-2.0, upstream 23cec6a9fc, unmodified), prebuilt for sm_70 and imported
+(Apache-2.0, upstream 23cec6a9fc, with PLI Labs' exact mode added; its source
+is ``kernels/sparse_prefill``), built for sm_70 and imported
 by path from ``VLLM_V41_PREFILL_FUSED_SO``. One CTA per (query, 16 heads) reads
 its window rows (FP16) and compressed rows (packed FP4 E2M1 x E4M3/16, 288 B,
 the same record as ``kv_pack.unpack_c_row``) by row id, with WMMA QK / PV, FP32

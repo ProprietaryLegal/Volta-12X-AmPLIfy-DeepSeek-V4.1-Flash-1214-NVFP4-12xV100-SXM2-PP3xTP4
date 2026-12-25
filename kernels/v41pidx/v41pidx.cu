@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
-// v41pidx (indexer1103): DS-V4.1 lightning-indexer prefill scores for one TP
+// v41pidx: DS-V4.1 lightning-indexer prefill scores for one TP
 // rank, fused on Volta's mma.m8n8k4 tensor cores. Behind
 // VLLM_V41_INDEX_FUSE (vllm/models/deepseek_v41/index_fuse.py), default off.
 //

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
 // v41draft: the DSpark draft's FP8 (E4M3, UE8M0 32x32 block scales) small-M GEMV for SM70, BITWISE equal to
-// #1277's v41k fp8_gemv_kernel<M> + fp8_reduce (VLLM_V41_DRAFT_GEMV2, lane drafter1103).
+// #1277's v41k fp8_gemv_kernel<M> + fp8_reduce (VLLM_V41_DRAFT_GEMV2).
 //
 // Arithmetic contract (copied from v41k fp8_gemv_kernel, unchanged): for output (m, n) and split s
 // (kbeg = s * ksplit, kend = min(K, kbeg + ksplit), ksplit = round_up(ceil(K / split), 16)), "lane" l = 0..31 walks

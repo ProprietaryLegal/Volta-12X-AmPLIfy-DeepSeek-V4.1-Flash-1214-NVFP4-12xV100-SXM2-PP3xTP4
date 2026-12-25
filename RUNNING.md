@@ -4,6 +4,7 @@ Everything the server needs is in this repository or is fetched by its scripts f
 a folder of the clone; nothing is installed outside it except the Ubuntu packages of step 1.
 
 ```sh
+sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 volta-12x
 cd volta-12x
 sudo apt-get install -y $(cat config/apt-packages.txt)
@@ -11,7 +12,8 @@ cp config/settings.env.example config/settings.env     # folders, port, cards: c
 scripts/install.sh                                     # every step below, one after the other, to an answering server
 ```
 
-`install.sh` can be stopped at any time and started again; a finished step is not done twice. The same by hand:
+`install.sh` can be stopped at any time and started again; a finished step is not done twice. A download that breaks off now and then can be left to itself:
+`until scripts/weights.sh; do sleep 60; done`. The same by hand:
 
 | Step | What it does | Needs |
 |---|---|---|
@@ -20,8 +22,8 @@ scripts/install.sh                                     # every step below, one a
 | `scripts/build.sh` | the Python environment (every package by hash), the engine from [`engine/src`](engine/src), the 36 kernel libraries from [`kernels/`](kernels) | 6 GB download, 4 GB of memory for each of `JOBS` compilers, no card |
 | `scripts/weights.sh` | the checkpoint, [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4) at `cfb4d6fa`, every file checked | 429 GB download |
 | `scripts/convert.sh` | the files the server reads, each checked against the sha256 of the file this build serves | 415 GB, no card |
-| `scripts/start.sh` | starts the server and waits until it answers | twelve free cards |
-| `scripts/smoke.sh` | seven questions with known answers | |
+| `scripts/start.sh` | starts the server and waits until it answers; if it was started before, only waits. Ctrl-C while it loads ends it | twelve free cards |
+| `scripts/smoke.sh` | six questions with known answers | |
 | `scripts/stop.sh` | ends the server and waits until its processes are gone | |
 
 Each script stops with one plain line if something it needs is missing.
@@ -31,7 +33,8 @@ Each script stops with one plain line if something it needs is missing.
 - **Twelve Tesla V100-SXM2 with 32 GB** on three NVLink boards of four. PCIe cards, 16 GB cards and boards with missing links do not work; the check says
   which. Cooling that holds every card under load.
 - **Linux on x86_64.** The build was tried on Ubuntu 24.04.
-- **An NVIDIA driver from 550 to 580.** 580 is the last series that supports the V100; the build runs on 580.159.03. No CUDA has to be installed.
+- **An NVIDIA driver from 550 to 580**, with its proprietary kernel modules (Ubuntu: `nvidia-driver-580`); the open ones (`nvidia-driver-580-open`) do
+  not know the V100. 580 is the last series that supports it; the build runs on 580.159.03. No CUDA has to be installed.
 - **Twelve processor cores**, hyper-threads not counted: each card's worker keeps one for itself (`VLLM_V41_WORKER_CORE=1` in `config/engine.env`; with `0` the server starts
   with fewer).
 - **152 GiB of memory**: about 64 for the server and 88 for saved conversations, which can be made smaller (below). Measured: 34 GiB after the start, 40 after a hundred requests. Our machine has 1 TB, and what the server does
@@ -83,7 +86,8 @@ The server can rank experts by use, for builds that keep some of them in host me
 
 - `build/logs/` holds the log of each build step, `build/run/server.log` the server's.
 - A start that ends with "out of memory" on a card: something else uses that card, or `CARD_LIMIT_MIB` is higher than your driver leaves free.
-- A build that was stopped goes on where it was. To start over, delete `build/venv`, `build/wheel` or `build/kernels`.
+- A build that was stopped goes on where it was. After a `git pull`: `scripts/stop.sh`, then `scripts/install.sh`; it builds what changed.
+  To start over, delete `build/venv` for the Python packages, `build/engine` and `build/wheel` for the engine, `build/kernels` for the kernel libraries, and run `scripts/build.sh`.
 - "Hi" or "Hello" without a system prompt gets a broken answer about two times in three: that is the model, not your installation ([README, Limits](README.md#limits)). Test with a real question, or
   run `scripts/smoke.sh`.
 - Saved conversations belong to one set of switches. After a change in `config/engine.env` give the server another `STORE_DIR` or empty the old one.

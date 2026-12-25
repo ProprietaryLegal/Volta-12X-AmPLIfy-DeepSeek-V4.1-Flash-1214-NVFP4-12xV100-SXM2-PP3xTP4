@@ -25,6 +25,16 @@ Later that day the scripts ran on the cards for the first time, and two readers 
 - The conversion of the Engram tables goes on where it was stopped.
 - `scripts/convert.sh` ended at the experts ("argument --workers: invalid int value"), after the download and the dense weights. If you were stopped there: `git pull` and
   start it again, what is finished stays.
+- Started again, the scripts ask for drive space and downloads only for what is still missing. `scripts/weights.sh` no longer fetches the checkpoint a second time once the
+  model is converted, and a file that broke off counts as far as it got.
+- `scripts/check.sh` adds up what the folders on one drive need together, and looks behind links.
+- `scripts/build.sh` notices changed sources and packages and builds what changed. After a `git pull`: `scripts/stop.sh`, then `scripts/install.sh`. It asks only for the drive space
+  that is still needed, and it does not replace the engine under a running server. A `build/` folder made before this change is built once more, the packages included.
+- `scripts/start.sh`, called again, waits for the server that is loading, and says so if the settings or the build are others since; Ctrl-C while it loads ends the server; a proxy in your environment is not asked for `127.0.0.1`.
+  `scripts/stop.sh` also ends the MPS service of the five-stage layout when the server had ended by itself.
+- The converters say in one line that the drive is full, the network is gone or memory ran out.
+- Two kernel files that come from others and were changed now say so at their head: `v41k.cu` (1Cat-vLLM) and `ds41_sparse_prefill_sm70.cu` (philbert440). The folders
+  `v41qpn576` and `v41qpnrb4` carry the licence of v100-skinny.
 
 ## 2026-12-24, later: the prefill option
 

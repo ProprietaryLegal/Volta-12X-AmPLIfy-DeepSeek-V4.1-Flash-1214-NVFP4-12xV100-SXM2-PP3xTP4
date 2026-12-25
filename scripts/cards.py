@@ -60,8 +60,10 @@ def main() -> None:
     wish = sys.argv[1] if len(sys.argv) > 1 else "auto"
     names = {}
     for line in smi("--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits").splitlines():
+        if line.count(", ") != 2:
+            refuse(f"nvidia-smi names no card: {line}")
         index, name, memory = line.split(", ")
-        names[int(index)] = (name, int(memory))
+        names[int(index)] = (name, int(memory) if memory.isdigit() else 0)  # some display cards say [N/A]
     fit = [i for i, (name, memory) in names.items() if "V100" in name and memory > 30000]
     if len(fit) < 12:
         seen = ", ".join(f"{n} x {name} {memory} MiB" for (name, memory), n in {v: list(names.values()).count(v) for v in names.values()}.items()) or "no card"

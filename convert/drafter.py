@@ -38,13 +38,16 @@ def main() -> None:
     for shard in shards:
         source, target = (root / shard).resolve(), out / shard
         target.unlink(missing_ok=True)
-        if source.stat().st_dev == out.stat().st_dev:  # a second name for the same file: no space, and it outlives the checkpoint folder
+        try:  # a second name for the same file: no space, and it outlives the checkpoint folder
             os.link(source, target)
-        else:
+        except OSError:  # another drive, or another mount of the same one
             shutil.copyfile(source, target)
     (out / "model.safetensors.index.json").write_text(json.dumps({"metadata": {"total_size": total}, "weight_map": actual}, indent=2) + "\n")
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     print(f"drafter: {len(actual)} tensors in {len(shards)} shards")
 
 
-main()
+try:
+    main()
+except OSError as error:  # a full drive, a missing file, no network
+    sys.exit(f"drafter.py: {error}; start scripts/convert.sh again")

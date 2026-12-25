@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // EXPERT_FAST gate/up (VLLM_V41_EXPERT_FAST=1): gate_up_fast<Type>, a
 // bit-identical replacement for v41k::gate_up_em5<Type> in plan mode (the
 // kernel gate_up7 and gate_up7p launch).

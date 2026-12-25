@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
-// v41idx: VLLM_V41_INDEX_TILED decode index scorer for DeepSeek-V4.1 on SM70
-// (lane hbm-spend1103). Bitwise replacement of v41k::index_scores_decode.
+// v41idx: VLLM_V41_INDEX_TILED decode index scorer for DeepSeek-V4.1 on SM70.
+// Bitwise replacement of v41k::index_scores_decode.
 //
 // Contract (the same as v41k::index_scores_decode, which stays the reference):
 //   q   fp16 [tokens * heads, 128]  (token-major rows), w fp16 [tokens * heads]

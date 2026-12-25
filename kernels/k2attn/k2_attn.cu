@@ -1,5 +1,6 @@
-// K2 P10 S8: decode attention QK and PV as the exact HMMA chain production's
-// cuBLAS runs (F1's method; order measured by decode_probe.py at decode
+// SPDX-License-Identifier: Apache-2.0
+// Decode attention QK and PV as the exact HMMA chain production's
+// cuBLAS runs (order measured by decode_probe.py at decode
 // shapes: one wmma 16x16x16 chain per 16x16 output tile, k ascending, from
 // zero; PV rounded to FP16 once at the end).
 //

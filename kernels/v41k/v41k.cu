@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+// benchmarks/deepseek_v41/v41k/v41k.cu of 1CatAI/1Cat-vLLM (pull request #1277, commit 899e9ed33), changed and extended by PLI Labs.
 #include <cstdlib>
 #include <mutex>
 #include <mma.h>
@@ -2684,7 +2687,7 @@ __global__ void __launch_bounds__(256)
 #include <vector>
 namespace v41k_dmvx {
 #include "sm70_turbomind/ops/gguf_dmv13_x.cuh"
-// KCAMP1106 K1: dmv13_x over 1..24 rows of several requests (dmv13_xb).
+// dmv13_x over 1..24 rows of several requests (dmv13_xb).
 #include "v41k_dmv_xb.cuh"
 }  // namespace v41k_dmvx
 
@@ -3462,7 +3465,7 @@ void v41k_fp8_gemv(torch::Tensor out, torch::Tensor x, torch::Tensor w,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-// KCAMP1106 K1: fp8_gemv for 1..24 stacked rows (v41k_fp8_xb.cuh); the same
+// fp8_gemv for 1..24 stacked rows (v41k_fp8_xb.cuh); the same
 // grid, ksplit, direct/partials choice and fp8_reduce as v41k_fp8_gemv.
 void v41k_fp8_gemv_xb(torch::Tensor out, torch::Tensor x, torch::Tensor w,
                       torch::Tensor scales, torch::Tensor partials,
@@ -3521,7 +3524,7 @@ void v41k_fp8_gemv_xb(torch::Tensor out, torch::Tensor x, torch::Tensor w,
   }
 }
 
-// KCAMP1106 K1: v41idx index_scores_tiled for 1..8 requests in one launch
+// v41idx index_scores_tiled for 1..8 requests in one launch
 // (v41k_idx_varlen.cuh). Per request the contract of index_scores_tiled:
 // out[t, n] for n < (positions[tokens - 1] + 1) / ratio, row stride n_out.
 // grid is the persistent CTA count (graph-safe: fixed by the caller).
@@ -4200,7 +4203,7 @@ void v41k_dmv13_xb(torch::Tensor x, std::vector<torch::Tensor> codes,
                           warps, ws, cnt);
 }
 
-// KCAMP1106 K1 item 3: dmv13_xb with one CTA per (tile, split, 8-row chunk).
+// dmv13_xb with one CTA per (tile, split, 8-row chunk).
 void v41k_dmv13_xbz(torch::Tensor x, std::vector<torch::Tensor> codes,
                        std::vector<torch::Tensor> high,
                        std::vector<torch::Tensor> scale,
@@ -4256,7 +4259,7 @@ void v41k_index_scores_decode(torch::Tensor out, torch::Tensor q,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-// ---- KCAMP1106 K1: batched routed experts (v41k_batch.cuh) ---------------
+// ---- batched routed experts (v41k_batch.cuh) ---------------
 #include "v41k_batch.cuh"
 
 static void v41k_batch_check_bounds(const torch::Tensor& bounds, int rows) {

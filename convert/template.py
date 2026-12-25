@@ -22,7 +22,7 @@ def main() -> None:
         name, *numbers, digest = line.split()
         size, offset, length = map(int, numbers)
         ask = urllib.request.Request(SOURCE + name, headers={"Range": f"bytes={offset}-{offset + length - 1}"})
-        with urllib.request.urlopen(ask) as answer:
+        with urllib.request.urlopen(ask, timeout=60) as answer:
             if answer.status != 206:
                 sys.exit(f"template.py: {name}: the server sent no byte range (status {answer.status})")
             data = answer.read()
@@ -38,4 +38,7 @@ def main() -> None:
     print("template: 8 parts, 6 MB, checked")
 
 
-main()
+try:
+    main()
+except OSError as error:  # a full drive, a missing file, no network
+    sys.exit(f"template.py: {error}; start scripts/convert.sh again")

@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 
 U = sys.argv[1]
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))  # straight to the server, whatever http_proxy says
 try:
     with urllib.request.urlopen(U + "/v1/models", timeout=30) as r:
         MODEL = json.load(r)["data"][0]["id"]
@@ -21,8 +22,13 @@ TOOL = [{"type": "function", "function": {"name": "get_weather", "description": 
 def ask(messages, n=2000, thinking=True, **more):
     body = {"model": MODEL, "messages": messages, "max_tokens": n, "temperature": 0, "chat_template_kwargs": {"thinking": thinking}, **more}
     req = urllib.request.Request(U + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as r:
-        d = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as error:
+        sys.exit(f"smoke.py: the server refused a question: {error.code} {error.read()[:300].decode(errors='replace')}")
+    except OSError as error:
+        sys.exit(f"smoke.py: the server stopped answering ({error}); see build/run/server.log")
     return d["choices"][0]["message"], d["choices"][0]["finish_reason"], d["usage"]
 
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // EXPERT_DIET (VLLM_V41_EXPERT_DIET, default 0 = off): instruction-diet
 // variants of the EXPERT_FAST kernels. New kernels beside the old ones; the
 // EXPERT_FAST kernels (v41k_fast.cuh, v41k_fast_gu.cuh) are not touched.

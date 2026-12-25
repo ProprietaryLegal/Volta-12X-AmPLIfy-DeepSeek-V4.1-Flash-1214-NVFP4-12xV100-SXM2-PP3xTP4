@@ -216,4 +216,7 @@ def main():
     build(p.parse_args())
 
 
-main()
+try:
+    main()
+except OSError as error:  # a full drive, a missing file, no network
+    sys.exit(f"dense.py: {error}; start scripts/convert.sh again")

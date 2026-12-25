@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
+// From philbert440/deepseek-v4.1-v100, csrc/ds41_sparse_prefill_sm70.cu at 23cec6a9fc (Apache-2.0). Changed by PLI Labs in November 2026:
+// the exact mode (kExact, mode 2: the softmax in two passes, each probability rounded once), its choice of exp and division, and a
+// __syncwarp before the gather.
+//
 // DS-V4.1 fused sparse PREFILL attention for SM70 (V100), VLLM_DS41_ATTN_FUSED_PREFILL.
 //
 // Per query token t (one CTA per (t, 16-head group)): the 16 local heads attend over <= NW window rows (fp16 SWA
@@ -21,7 +25,7 @@
 // (the cuBLAS bmm path rounds P to fp16 once); the denominator sums the FP32 p. Two __syncthreads per block.
 // A block whose 32 row ids are all -1 is skipped (CTA-uniform: every warp reads the same ids).
 //
-// CONCBATCHOP1104 kExact (mode 2, the production default of the kit): the PRODUCTION rounding of
+// kExact (mode 2, the production default of the kit): the PRODUCTION rounding of
 // attention_ops._attend_fused instead of the online form above. Pass 0 runs QK over every block for the FP32
 // softmax statistics only (running max m and sum l); between passes m = max(m, sink) and l is rescaled and gets
 // the sink term; pass 1 recomputes QK (identical order -> identical scores), forms the normalised probability
@@ -179,7 +183,7 @@ __global__ void __launch_bounds__(kThreads, 2) ds41_sparse_prefill_kernel(
     const long long row = row_next;
     row_next = row_of(b + 1);                                    // prefetch: consumed one block later
     if (__ballot_sync(full, row >= 0) == 0u) continue;          // uniform across the CTA
-    // CONCBATCHOP1104: order this warp's previous wmma reads of sK (PV / QK) before the gather overwrites it
+    // Order this warp's previous wmma reads of sK (PV / QK) before the gather overwrites it
     // (racecheck: intra-warp WAR at the gather store in upstream; shfl/ballot give no memory ordering).
     __syncwarp();
     if (warp == 0) sValid[lane] = row >= 0 ? 1 : 0;

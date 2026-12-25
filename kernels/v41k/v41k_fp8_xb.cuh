@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 #pragma once
-// KCAMP1106 K1 (C1 drafter): fp8_gemv for M = 1..24 rows (several requests'
+// fp8_gemv for M = 1..24 rows (several requests'
 // draft rows stacked), each row's output bit-identical to fp8_gemv_kernel<m>
 // on that row's request alone (m = 1..8).
 //

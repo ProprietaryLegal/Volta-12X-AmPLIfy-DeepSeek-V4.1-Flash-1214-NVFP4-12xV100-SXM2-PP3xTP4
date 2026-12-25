@@ -58,4 +58,7 @@ def main() -> None:
     print("engram: equal to config/converted.sha256")
 
 
-main()
+try:
+    main()
+except OSError as error:  # a full drive, a missing file, no network
+    sys.exit(f"engram.py: {error}; start scripts/convert.sh again")

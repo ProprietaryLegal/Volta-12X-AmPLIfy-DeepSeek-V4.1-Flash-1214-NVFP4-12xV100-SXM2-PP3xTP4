@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 #pragma once
-// KCAMP1106 K1 (C1 attention): the deployed decode index scorer
+// the deployed decode index scorer
 // (VLLM_V41_INDEX_TILED, v41idx::index_scores_tiled) for several requests in
 // ONE launch, each request's scores bit-identical to its own call.
 //

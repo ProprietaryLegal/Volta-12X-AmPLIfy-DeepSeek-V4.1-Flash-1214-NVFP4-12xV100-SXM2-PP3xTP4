@@ -4,18 +4,18 @@
 source "$(dirname "$0")/common.sh"
 need_commands curl tar xz sha256sum
 [ "$(uname -m)" = x86_64 ] || die "this build is for x86_64, this machine is $(uname -m)"
-need_space "$BUILD_DIR" 8 "the compiler"
 downloads=$BUILD_DIR/downloads; mkdir -p "$downloads"
 for release in 12.8 12.6 12.4; do
   home=$BUILD_DIR/cuda-$release
   if [ -e "$home" ]; then say "CUDA $release is there: $home"; continue; fi
+  need_space "$BUILD_DIR" 8 "the compiler"
   part=$home.part; rm -rf "$part"; mkdir "$part"
   while read -r toolkit sum bytes path; do
     [ "$toolkit" = "$release" ] || continue
     file=$downloads/$(basename "$path")
     if ! [ -f "$file" ]; then
       say "download $(basename "$path"), $((bytes / 1000000)) MB"
-      curl -fL --no-progress-meter -C - -o "$file.part" "https://developer.download.nvidia.com/compute/cuda/redist/$path"
+      curl -fL --no-progress-meter --connect-timeout 60 --speed-limit 1000 --speed-time 120 -C - -o "$file.part" "https://developer.download.nvidia.com/compute/cuda/redist/$path"
       echo "$sum  $file.part" | sha256sum --quiet -c - || { rm "$file.part"; die "$(basename "$path") is not the file NVIDIA published; removed, start again"; }
       mv "$file.part" "$file"
     fi

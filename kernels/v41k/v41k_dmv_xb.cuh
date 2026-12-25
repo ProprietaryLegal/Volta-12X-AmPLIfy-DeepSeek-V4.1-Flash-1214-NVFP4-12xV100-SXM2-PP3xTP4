@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 #pragma once
-// KCAMP1106 K1 (C1 dense): dmv13_x for M = 1..24 rows (several requests),
+// dmv13_x for M = 1..24 rows (several requests),
 // each row's output bit-identical to dmv13_x on that row's request alone.
 //
 // dmv13_x (gguf_dmv13_x.cuh) runs the M <= 8 tokens as the 8 rows of the
@@ -149,7 +149,7 @@ __global__ void __launch_bounds__(32 * KW)
   if (threadIdx.x == 0) cnt[tg] = 0;
 }
 
-// Chunk-parallel form (KCAMP1106 K1 item 3): blockIdx.z = chunk of 8 rows,
+// Chunk-parallel form : blockIdx.z = chunk of 8 rows,
 // each CTA one chunk with the CH = 1 body (dmv_x's chain for those rows), so
 // a launch with few tiles (split 1, warps 4: e.g. qkv's 56 tiles) fills the
 // SMs. Weights are read once per chunk (the repeats mostly from L2).

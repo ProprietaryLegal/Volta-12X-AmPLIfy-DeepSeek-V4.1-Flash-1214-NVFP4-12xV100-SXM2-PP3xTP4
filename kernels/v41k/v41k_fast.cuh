@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // V4.1 routed experts, decode M = 1..6: EXPERT_FAST kernels
 // (VLLM_V41_EXPERT_FAST=1). New ops beside the old ones; old kernels untouched.
 //

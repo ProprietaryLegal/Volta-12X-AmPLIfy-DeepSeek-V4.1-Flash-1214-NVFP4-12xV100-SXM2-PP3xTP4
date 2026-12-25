@@ -43,12 +43,15 @@ nvidia-ml-py (vllm/third_party/pynvml.py)
 DeepSeek message encoding (vllm/third_party/deepseek_v41)
   Copyright DeepSeek. MIT: LICENSES/LICENSE.deepseek-encoding
 TensorFold (the expert top-p rule in vllm/models/deepseek_v41/expert_topp.py is a port of its `prune_row`,
-  as carried by https://github.com/0rand/deepseek-v41-tensorfold-spark)
+  as carried by https://github.com/0rand/deepseek-v41-tensorfold-spark; vllm/v1/spec_decode/coupled_draw.py is a
+  port of its coupled drafts, https://github.com/Elevatormusic/TensorFold pull request 25)
   Copyright 2026 TensorFold contributors; Copyright 2026 Jay Leaton.
   Apache-2.0 and MIT: LICENSES/LICENSE.tensorfold, LICENSES/LICENSE.tensorfold-MIT, LICENSES/NOTICE.tensorfold,
   LICENSES/NOTICE.tensorfold-spark
 deepseek-v4.1-v100 (https://github.com/philbert440/deepseek-v4.1-v100): the prefill attention kernel that
-  vllm/models/deepseek_v41/prefill_fused_attn.py loads. Apache-2.0
+  vllm/models/deepseek_v41/prefill_fused_attn.py loads, changed (kernels/sparse_prefill). Apache-2.0
+Swagger UI (vllm/entrypoints/serve/instrumentator/static), as vLLM carries it
+  Copyright SmartBear Software Inc. Apache-2.0
 
 Fetched by the build, not contained here: Triton v3.5.1 (`triton_kernels`; MIT: LICENSES/LICENSE.triton),
 CUTLASS v4.4.2, and FlashAttention-V100 commit c2eda5e6115b98c3ba4bfd181570668742eece22. A binary built from

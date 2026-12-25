@@ -1,6 +1,7 @@
-// v41idx_ref.cuh: VERBATIM copy of the deployed v41k.cu decode indexer (v41k-diet1103/v41k.cu lines 1874-1942,
-// identical in v41k, v41k-gu1103 and v41k-diet1103). Kit BASECHECK re-extracts the deployed text and compares.
-// Wrapped in namespace v41idx_ref; used only by the check op index_scores_ref. Do not edit.
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+// The decode indexer of 1CatAI/1Cat-vLLM's v41k.cu (pull request #1277), copied without changes and put into the namespace v41idx_ref.
+// Used only by the check op index_scores_ref. Do not edit.
 namespace v41idx_ref {
 // ---- G4b decode indexer: scores over packed FP4 index keys ----------------
 // Packed key row (68 B): 64 B E2M1 nibbles (even element in the low nibble)

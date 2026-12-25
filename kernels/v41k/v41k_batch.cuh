@@ -1,4 +1,5 @@
-// KCAMP1106 K1 (C1 + C2): batched routed experts for decode, several requests
+// SPDX-License-Identifier: Apache-2.0
+// Batched routed experts for decode, several requests
 // in one launch set, batch-invariant (each request's output bytes equal the
 // production M = 1..6 path run on that request alone).
 //
@@ -20,8 +21,8 @@
 // production adds them in the order of key = (q % classes) << 16 | q << 3 | c
 // (q = first-occurrence index of the route's expert among ALL routes of the
 // launch, c = its member index), class partials in ascending class order.
-// Stacking requests changes q, so today's kernels are not invariant
-// (CONCBATCH1104 RESEARCH-KERNELS "Arithmetic-order issue"). Here the plan
+// Stacking requests changes q, so today's kernels are not invariant.
+// Here the plan
 // kernel computes q and c per REQUEST (exactly plan_warp's values for that
 // request's routes alone) and the down kernel sums with those keys, while the
 // weight reads are grouped over the whole batch: an expert chosen by rows of

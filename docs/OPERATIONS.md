@@ -10,7 +10,7 @@ written down. Paths are placeholders.
 - The engine of PLI Labs' eight-card build (1Cat-vLLM #1277 with the patch series of Volta sPLIt and the native
   expert path of Volta Max uPLIft) in its own source tree and venv under `<build>/engine/`, never shared with
   another server: the serving kit (kit 11 since 2026-11-24) is applied to both. See [engine/README.md](../engine/README.md)
-and [RUNNING.md](../RUNNING.md), which gives the twenty adopted lines as served.
+and [running-1017.md](running-1017.md), which gives the twenty adopted lines as served.
 - The model files: DeepSeek-V4.1-Flash-1017 (config, tokenizer, the DSpark drafter), NVIDIA's
   DeepSeek-V4.1-Flash-1017-NVFP4 experts as the native packs of Volta Max uPLIft, and the ISTA-DASLab GSQ-RCO GGUF
   for the non-expert tensors. Nothing is downloaded by this repository.
@@ -33,7 +33,7 @@ The serving profile of Volta Max uPLIft's two-tier native path, changed to three
 - per-stage reserves 3,686 / 3,686 / 7,361 MiB (stages 0, 1, 2): small enough that the tier planner keeps every
   expert on the cards, which the boot must confirm;
 - in the environment: `VLLM_V41_CARD_LIMIT_MIB=31998` (the card limit; leave it out to boot without it) and the
-  adopted lines ([RUNNING.md](../RUNNING.md), section 3): the eleven speed lines, the lean hand-off, the packed
+  adopted lines ([running-1017.md](running-1017.md), section 3): the eleven speed lines, the lean hand-off, the packed
   experts, the loop counters, the conversation store with its four budgets and its folder;
 - `enable-prompt-tokens-details: true`, so every reply's usage carries the cached-token count.
 

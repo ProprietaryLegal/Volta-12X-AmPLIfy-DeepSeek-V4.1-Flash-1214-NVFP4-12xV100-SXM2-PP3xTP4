@@ -10,9 +10,10 @@ SM70 fork of vLLM; its whole source with every change of this build is in [`engi
 ## Run it
 
 ```sh
+sudo apt-get update && sudo apt-get install -y git          # Ubuntu 24.04
 git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 volta-12x
 cd volta-12x
-sudo apt-get install -y $(cat config/apt-packages.txt)      # Ubuntu 24.04
+sudo apt-get install -y $(cat config/apt-packages.txt)
 scripts/install.sh                                          # check, compiler, engine, weights, conversion, start, smoke test
 ```
 
@@ -25,8 +26,9 @@ this build serves. Each step alone, the settings and what to do when something f
 libraries. The result loads; 34 of the libraries hold the same code as our server's, the other two hold no kernel and differ only through the version of the host compiler. From the public
 checkpoint the programs in `convert/` made every model file, the 320 of the experts, the dense weights, the drafter and the Engram tables, each equal to the sha256 of the file we serve. On our twelve cards
 `scripts/install.sh` then ran from its first step to its last, with a container build of the same source, the checkpoint and the converted files already in place: the server was ready after 229 seconds and passed the
-smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. **Not run:** the 429 GB download in one go,
-`scripts/convert.sh` as one piece on the real files (its programs were started one by one), and any machine but ours.
+smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. On the same machine `scripts/weights.sh` checked
+all 51 files of the checkpoint, and `scripts/convert.sh` ran from its first line to its last, with 38 of the 40 expert layers and the Engram tables already converted. **Not run:** the 429 GB download
+in one go, and any machine but ours.
 
 Weights: [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
 @ `cfb4d6fa`, made from [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
@@ -274,7 +276,7 @@ prefix-cache checks pass. No benchmark set for answer quality has been run on 12
 
 [Volta Max uPLIft](https://github.com/ProprietaryLegal/Volta-Max-uPLIft-FP4-DeepSeek-V4.1-Flash-1017-NVFP4-8xV100-SXM2-PP2xTP4) ·
 [Volta Full NVFP4](https://github.com/ProprietaryLegal/Volta-Full-NVFP4-DeepSeek-V4.1-Flash-8xV100) ·
-[Volta sPLIt](https://github.com/ProprietaryLegal/Volta-sPLIt-DeepSeek-V4.1-Flash-1017-8xV100-SXM2-PP2xTP4) ·
+[Volta sPLIt](https://github.com/ProprietaryLegal/Volta-8X-AmPLIfy-DeepSeek-V4.1-Flash-1214-EXL3-8xV100-SXM2-PP2xTP4/tree/volta-split-1017) ·
 [volta-v100-research](https://github.com/ProprietaryLegal/volta-v100-research)
 
 ## Work with PLI Labs

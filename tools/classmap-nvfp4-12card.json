@@ -1,7 +1,7 @@
 {
   "name": "classmap-nvfp4-12card-20261117b",
   "note_b": "window t1 (2026-11-17): the Triton _linear (models/deepseek_v41/fp8_linear.py, used in models/deepseek_v41 only by dspark.py: the DSpark drafter, fp8) moved from dense to drafter; it ran 262 ms on the last stage in every 4,092-row chunk that stage skips.",
-  "source": "classmap-nvfp4-1113 (the eight-card build's kernel-trace tooling, READ FROM CODE 2026-11-13) plus the kernels left unclassified by it in the REAL NVFP4 traces of 2026-11-14 (L/stage/tp8-probe-1113/out/ktrace-20261114T021936/traces: v41k_diet expert kernels, the sampler and runner kernels, dense_mv, the prefill expert kernels). The twelve-card build runs the same engine family; kernels it has that these traces lack land in 'unclassified' and are reported by name.",
+  "source": "classmap-nvfp4-1113 (the eight-card build's kernel-trace tooling, READ FROM CODE 2026-11-13) plus the kernels left unclassified by it in the REAL NVFP4 traces of 2026-11-14 (v41k_diet expert kernels, the sampler and runner kernels, dense_mv, the prefill expert kernels). The twelve-card build runs the same engine family; kernels it has that these traces lack land in 'unclassified' and are reported by name.",
   "anchor": "^_gather_attention|^_sparse_attention|^v41k::attn_split|(^|::)attn_split",
   "dmv": "^v41k_dmvx::|^\\(anonymous namespace\\)::dense_mv<|^<unnamed>::dense_mv<",
   "graph_launch": "^cudaGraphLaunch",
