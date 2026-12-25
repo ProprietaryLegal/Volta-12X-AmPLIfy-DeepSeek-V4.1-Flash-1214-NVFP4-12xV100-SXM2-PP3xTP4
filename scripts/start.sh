@@ -14,7 +14,7 @@ mkdir -p -m 700 "$STORE_DIR"
 text=$(cat "$template")
 for name in MODEL_DIR SERVED_MODEL_NAME HOST PORT; do text=${text//"@$name@"/"${!name}"}; done
 
-answers() {  # wait until process $pid answers
+answers() {  # wait until process $pid answers; with five stages, look also whether every worker was told the card's true size
   local at=$HOST from=$SECONDS said=0; [ "$at" != 0.0.0.0 ] || at=127.0.0.1
   until curl -fs --noproxy '*' -o /dev/null -m 5 "http://$at:$PORT/health"; do
     if ! kill -0 "$pid" 2> /dev/null; then
@@ -27,9 +27,10 @@ answers() {  # wait until process $pid answers
     sleep 3
   done
   waited=$((SECONDS - from))
+  [ -z "$five" ] || "$PY" -I "$option/check_cores.py" "$log" 20 || { bash "$ROOT/scripts/stop.sh"; die "a worker would compute with another card size, so the server was ended again; its log: $log"; }
 }
 # What the server is made of. A running one is the right one only if all of this is still the same.
-made_of=$(printf '%s\n' "$text" "CARDS=$CARDS" "CARD_LIMIT_MIB=$CARD_LIMIT_MIB"; cat "$ROOT/config/engine.env" ${five:+"$option/switches.env"} "$VENV/.engine" "$BUILD_DIR/kernels/source")
+made_of=$(printf '%s\n' "$text" "CARDS=$CARDS" "CARD_LIMIT_MIB=$CARD_LIMIT_MIB" "STORE_DIR=$STORE_DIR"; cat "$ROOT/config/engine.env" ${five:+"$option/switches.env"} "$VENV/.engine" "$BUILD_DIR/kernels/source")
 if pid=$(server); then
   [ "$made_of" = "$(cat "$run/made-of" 2> /dev/null)" ] || die "the server (process $pid) was started with other settings, in the other layout or before the last build; end it first: scripts/stop.sh"
   say "the server was started before, process $pid, log $log"; answers
@@ -65,5 +66,4 @@ say "cards $cards, process $pid, log $log"
 say "loading; the first start reads 300 GB from the drive. Ctrl-C ends the server again"
 trap 'trap - INT; echo; bash "$ROOT/scripts/stop.sh"; exit 130' INT
 answers
-[ -z "$five" ] || "$PY" -I "$option/check_cores.py" "$log" 20 || { bash "$ROOT/scripts/stop.sh"; die "a worker would compute with another card size, so the server was ended again; its log: $log"; }
 say "ready after $waited s: http://$HOST:$PORT/v1, model $SERVED_MODEL_NAME. Try it: scripts/smoke.sh"
