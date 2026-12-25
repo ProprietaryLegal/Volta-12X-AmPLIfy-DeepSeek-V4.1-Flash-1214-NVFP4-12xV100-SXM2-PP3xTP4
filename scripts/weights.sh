@@ -10,7 +10,7 @@ need_space "$CHECKPOINT_DIR" "$left" "the rest of the checkpoint"
 
 fetch() {  # repository, revision, path there, name here, bytes, sha256
   local file=$DIR/$4
-  [ -e "$file.ok" ] && [ "$(stat -c %s "$file")" = "$5" ] && return
+  [ -e "$file.ok" ] && [ "$(stat -Lc %s "$file")" = "$5" ] && return
   if ! [ -f "$file" ]; then
     echo "download $4, $(($5 / 1000000)) MB"
     if ! [ -f "$file.part" ] || [ "$(stat -c %s "$file.part")" -lt "$5" ]; then

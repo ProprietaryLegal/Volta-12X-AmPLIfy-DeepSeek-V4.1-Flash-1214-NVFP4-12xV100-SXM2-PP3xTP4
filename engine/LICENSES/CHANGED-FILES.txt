@@ -1,9 +1,10 @@
 Files that differ from upstream 1Cat-vLLM (github.com/1CatAI/1CatRT, Apache-2.0; commits 899e9ed33, 9b25c4ed0, 9433700de).
 This list is the notice of changes under section 4(b) of the Apache License 2.0.
 
-Changed files (117)
+Changed files (118)
 .gitignore
 CMakeLists.txt
+MANIFEST.in
 csrc/custom_all_reduce.cuh
 csrc/custom_all_reduce_policy.h
 csrc/custom_all_reduce_policy_fields.inc
