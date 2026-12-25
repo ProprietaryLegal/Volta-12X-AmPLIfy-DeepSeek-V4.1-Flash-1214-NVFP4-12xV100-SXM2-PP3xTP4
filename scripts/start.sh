@@ -31,7 +31,7 @@ if [ -n "$five" ]; then
   export CUDA_MPS_PIPE_DIRECTORY=$run/mps CUDA_MPS_LOG_DIRECTORY=$run/mps/log
   mkdir -p -m 700 "$run/mps" "$run/mps/log"
   env -u CUDA_VISIBLE_DEVICES nvidia-cuda-mps-control -d
-  trap '[ $? = 0 ] || echo quit | nvidia-cuda-mps-control' EXIT
+  trap '[ $? = 0 ] || ! [ -e "$run/mps/nvidia-cuda-mps-control.pid" ] || echo "quit -t 30" | nvidia-cuda-mps-control' EXIT
   export CUDA_MPS_ACTIVE_THREAD_PERCENTAGE=97 LAYOUT_SWITCHES=$option/switches.env
   told=(env LD_PRELOAD="$run/libcores.so" V41_CARD_CORES=80)
 fi
@@ -51,5 +51,5 @@ until curl -fs -o /dev/null -m 5 "http://$at:$PORT/health"; do
   if [ $((SECONDS - from)) -ge $((said + 60)) ]; then said=$((SECONDS - from)); say "loading, $((said / 60)) min"; fi
   sleep 3
 done
-[ -z "$five" ] || "$PY" -I "$option/check_cores.py" "$log" 20 || die "a worker would compute with another card size; end the server with scripts/stop.sh"
+[ -z "$five" ] || "$PY" -I "$option/check_cores.py" "$log" 20 || { bash "$ROOT/scripts/stop.sh"; die "a worker would compute with another card size, so the server was ended again; its log: $log"; }
 say "ready after $((SECONDS - from)) s: http://$HOST:$PORT/v1, model $SERVED_MODEL_NAME. Try it: scripts/smoke.sh"
