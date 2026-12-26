@@ -12,16 +12,18 @@ cp config/settings.env.example config/settings.env     # folders, port, cards: c
 scripts/install.sh                                     # every step below, one after the other, to an answering server
 ```
 
-`install.sh` can be stopped at any time and started again; a finished step is not done twice. A download that breaks off now and then can be left to itself:
-`until scripts/weights.sh; do sleep 60; done`. The same by hand:
+Run `scripts/model.sh` to download just the converted model. If the download stops, run the same command again to resume.
+For a full installation from the original checkpoint, run `scripts/install.sh --convert` in a fresh model folder.
+The installer runs the machine check again after the build. The individual steps are listed below.
 
 | Step | What it does | Needs |
 |---|---|---|
-| `scripts/check.sh` | says what this machine has and what is missing: programs, driver, cards and their NVLink boards, memory, drive. Changes nothing | |
+| `scripts/check.sh` | says what this machine has and what is missing: programs, driver, cards and their NVLink boards, memory and drive space. Use `--convert` to include the checkpoint | |
 | `scripts/toolchain.sh` | NVIDIA's compiler, CUDA 12.8, 12.6 and 12.4, from NVIDIA's archives into the build folder. No root | 1.9 GB download |
 | `scripts/build.sh` | the Python environment (every package by hash), the engine from [`engine/src`](engine/src), the 36 kernel libraries from [`kernels/`](kernels) | 6 GB download, 4 GB of memory for each of `JOBS` compilers, no card |
-| `scripts/weights.sh` | the checkpoint, [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4) at `cfb4d6fa`, every file checked | 429 GB download |
-| `scripts/convert.sh` | the files the server reads, each checked against the sha256 of the file this build serves | 415 GB, no card |
+| `scripts/model.sh` | the converted model from [our page on Hugging Face](https://huggingface.co/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4), every file checked against the sha256 of the file this build serves | 415 GB download |
+| `scripts/weights.sh`, only with `install.sh --convert` | the checkpoint, [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4) at `cfb4d6fa`, every file checked | 429 GB download |
+| `scripts/convert.sh`, only with `install.sh --convert` | builds the model from the checkpoint and checks the expert packs, dense weights and Engram tables | 415 GB, no card |
 | `scripts/start.sh` | starts the server and waits until it answers; if it was started before, only waits. Ctrl-C while it loads ends it | twelve free cards |
 | `scripts/smoke.sh` | six questions with known answers | |
 | `scripts/stop.sh` | ends the server and waits until its processes are gone | |
@@ -39,8 +41,8 @@ Each script stops with one plain line if something it needs is missing.
   with fewer).
 - **152 GiB of memory**: about 64 for the server and 88 for saved conversations, which can be made smaller (below). Measured: 34 GiB after the start, 40 after a hundred requests. Our machine has 1 TB, and what the server does
   not use holds the Engram file in the page cache; how much slower it is with little memory was not measured.
-- **Drive space**: 30 GB for the build, 429 GB for the checkpoint, 415 GB for the converted model, up to 430 GB for saved conversations. After the conversion the
-  checkpoint can be deleted. The converted model belongs on NVMe: the server reads its Engram table from there while it answers.
+- **Drive space**: 30 GB for the build, 415 GB for the model, up to 430 GB for saved conversations. The installer checks for 418 GB for the model and, with `--convert`, another 432 GB for the 429 GB checkpoint.
+  The model belongs on NVMe: the server reads its Engram table from there while it answers.
 
 ## Settings
 
@@ -74,7 +76,7 @@ Power and clocks are yours to set. The published speeds were measured at 185 W a
 
 | File | From | How |
 |---|---|---|
-| `experts/` | the NVFP4 experts | [`convert/experts.py`](convert/experts.py): the same values with one power of two per 32 instead of an FP8 scale per 16; it stops at the first block that has no exact form |
+| `experts/` | the NVFP4 experts, repacked as MXFP4 | [`convert/experts.py`](convert/experts.py): the same values with one power of two per 32 instead of an FP8 scale per 16; it stops at the first block that has no exact form |
 | `engram.bin` | the two Engram tables | [`convert/engram.py`](convert/engram.py): codes and scales side by side in rows of 144 bytes |
 | `dense.gguf` | every other weight | [`convert/dense.py`](convert/dense.py): Q8_0 and Q5_K by ggml's own quantizer, the rest exact |
 | `drafter/` | the DSpark drafter | [`convert/drafter.py`](convert/drafter.py): its shards as they are, with a configuration of their own |

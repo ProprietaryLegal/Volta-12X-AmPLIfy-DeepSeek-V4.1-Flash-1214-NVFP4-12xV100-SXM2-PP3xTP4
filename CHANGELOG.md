@@ -3,6 +3,13 @@
 What changed in the build, newest first. One entry per window and per decision. Times are UTC. The figures are in
 [docs/measurements.md](docs/measurements.md); the story is in [docs/history.md](docs/history.md).
 
+## 2026-12-26: the model can be downloaded ready
+
+- The converted model, 415 GB, is on [Hugging Face](https://huggingface.co/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4). `scripts/install.sh`
+  now downloads it with `scripts/model.sh` and checks every file against [`config/model.txt`](config/model.txt). That saves the checkpoint, the conversion and 429 GB of drive space.
+- `scripts/install.sh --convert` makes the same files from the checkpoint, as before.
+- The README now says what the files hold: the experts are stored as MXFP4, with exactly the values of the NVFP4 pack they come from.
+
 ## 2026-12-25: the repository is complete and installs itself
 
 A reader pointed out that the repository published changes without the engine they belong to, so nobody could run it. That was right. Now it holds everything:

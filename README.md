@@ -1,9 +1,9 @@
-# Volta 12X AmPLIfy: DeepSeek-V4.1-Flash-1214 on twelve V100-SXM2 32 GB cards, every routed expert in NVFP4 (PP3 x TP4)
+# Volta 12X AmPLIfy: DeepSeek-V4.1-Flash-1214 on twelve V100-SXM2 32 GB cards, all routed experts from the NVFP4 pack (PP3 x TP4)
 
 Built by **Nick Mermiges, Esq.**, founder of [PLI Labs](https://proprietarylegal.ai/labs.html) · [proprietarylegal.ai](https://proprietarylegal.ai)
 
 DeepSeek-V4.1-Flash-1214 served from twelve Tesla V100 cards: three pipeline stages of four tensor-parallel cards, all
-15,360 routed experts in NVFP4 in card memory, eight slots for chats of up to 524,288 tokens, DSpark speculative decoding, and
+15,360 routed experts in card memory (MXFP4 with the exact values of the NVFP4 source), eight slots for chats of up to 524,288 tokens, DSpark speculative decoding, and
 vLLM's OpenAI and Anthropic APIs. The engine is PLI Labs' copy of [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), the
 SM70 fork of vLLM; its whole source with every change of this build is in [`engine/src`](engine/src), the kernels are in [`kernels/`](kernels).
 
@@ -14,21 +14,24 @@ sudo apt-get update && sudo apt-get install -y git          # Ubuntu 24.04
 git clone https://github.com/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4 volta-12x
 cd volta-12x
 sudo apt-get install -y $(cat config/apt-packages.txt)
-scripts/install.sh                                          # check, compiler, engine, weights, conversion, start, smoke test
+scripts/install.sh                                          # check, compiler, engine, model, start, smoke test
 ```
 
+The [converted model](https://huggingface.co/ProprietaryLegal/Volta-12X-AmPLIfy-DeepSeek-V4.1-Flash-1214-NVFP4-12xV100-SXM2-PP3xTP4) is ready to download.
+`scripts/install.sh` builds the engine and 36 kernel libraries, then runs `scripts/model.sh` to download 415 GB and check each file against [its SHA-256](config/model.txt).
+For the model alone, run `scripts/model.sh`. To convert the original checkpoint yourself, use `scripts/install.sh --convert`.
+
 You need twelve V100-SXM2 32 GB on three NVLink boards of four, an NVIDIA driver from 550 to 580, twelve processor cores,
-152 GiB of memory and about 1.3 TB of drive ([what it needs](#what-it-needs)). The scripts fetch the rest from its publishers, with fixed versions and checksums: NVIDIA's compiler, the Python packages and the
-checkpoint (429 GB). They build the engine and 36 kernel libraries, convert the weights and compare each converted file with the sha256 of the one
-this build serves. Each step alone, the settings and what to do when something fails: [RUNNING.md](RUNNING.md).
+152 GiB of memory and about 450 GB of drive space, plus room for saved conversations ([what it needs](#what-it-needs)).
+[RUNNING.md](RUNNING.md) covers each step, settings and troubleshooting.
 
 **What was tested, 2026-12-25.** In an empty Ubuntu 24.04 container a fresh clone from GitHub fetched the compiler and the Python packages and built the engine and all 36 kernel
 libraries. The result loads; 34 of the libraries hold the same code as our server's, the other two hold no kernel and differ only through the version of the host compiler. From the public
 checkpoint the programs in `convert/` made every model file, the 320 of the experts, the dense weights, the drafter and the Engram tables, each equal to the sha256 of the file we serve. On our twelve cards
 `scripts/install.sh` then ran from its first step to its last, with a container build of the same source, the checkpoint and the converted files already in place: the server was ready after 229 seconds and passed the
 smoke test, and seven long prompts got the same answers from it, token for token, as from our own server. On the same machine `scripts/weights.sh` checked
-all 51 files of the checkpoint, and `scripts/convert.sh` ran from its first line to its last, with 38 of the 40 expert layers and the Engram tables already converted. **Not run:** the 429 GB download
-in one go, and any machine but ours.
+all 51 files of the checkpoint, and `scripts/convert.sh` ran from its first line to its last, with 38 of the 40 expert layers and the Engram tables already converted. The ready model was tested on 2026-12-26: from an empty folder `scripts/model.sh` fetched and checked its nine small files,
+and the 165 large ones agree in size and sha256 with the list Hugging Face keeps. **Not run:** the 415 GB of the model or the 429 GB of the checkpoint downloaded in one go, and any machine but ours.
 
 Weights: [LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-NVFP4)
 @ `cfb4d6fa`, made from [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
@@ -222,9 +225,9 @@ not compared. We found no other published four-Spark figures for code or prose.
   cards behind two different PCIe root ports lost about 1 % of the words with no error; `NCCL_P2P_LEVEL=PXB` keeps direct
   copies inside a switch and sends the other hand-off through host memory. `scripts/check.sh` compares full messages between the cards of your machine. The rank order inside a board is part of the arithmetic (large sums are added in FP16
   by rank): `scripts/cards.py` keeps it fixed.
-- An NVIDIA driver from 550 to 580 (580 is the last series for the V100), twelve processor cores, 152 GiB of memory, and drive space: 30 GB for the build, 429 GB for the checkpoint
-  until it is converted, 415 GB for the converted model, up to 430 GB for saved conversations. The compiler (CUDA 12.8, 12.6 and 12.4) and Python packages come with the scripts.
-- Volta has FP16 tensor cores only: every 4-bit format is decoded in software, so NVFP4 pays by reading fewer bytes.
+- An NVIDIA driver from 550 to 580 (580 is the last series for the V100), twelve processor cores, 152 GiB of memory, and drive space: 30 GB for the build,
+  415 GB for the model and up to 430 GB for saved conversations. Allow another 432 GB for the 429 GB checkpoint if you use `--convert`. The compiler (CUDA 12.8, 12.6 and 12.4) and Python packages come with the scripts.
+- Volta has FP16 tensor cores only: every 4-bit format is decoded in software, including the MXFP4 layout used here.
 
 ## How it works
 

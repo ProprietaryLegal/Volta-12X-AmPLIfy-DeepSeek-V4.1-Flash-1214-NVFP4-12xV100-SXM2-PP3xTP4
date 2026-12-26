@@ -45,3 +45,26 @@ need_space() {  # need_space FOLDER GB WHAT
   local free; free=$(df -B1000000000 --output=avail "$1" | tail -1 | tr -d ' ')
   [ "$free" -ge "$2" ] || die "$3 needs $2 GB free in $1, there are $free GB. Free some, or name another folder in config/settings.env"
 }
+
+fetch() {  # one line of a download list: repository, revision, path there, name here, bytes, sha256
+  local file=$DIR/$4
+  [ -e "$file.ok" ] && [ "$(stat -Lc %s "$file" 2> /dev/null)" = "$5" ] && return
+  mkdir -p "$(dirname "$file")"
+  if ! [ -f "$file" ]; then
+    echo "download $4, $(($5 / 1000000)) MB"
+    if ! [ -f "$file.part" ] || [ "$(stat -c %s "$file.part")" -lt "$5" ]; then
+      curl -fsSL --connect-timeout 60 --speed-limit 1000 --speed-time 120 -C - -o "$file.part" "https://huggingface.co/$1/resolve/$2/$3" || { echo "$4: the download stopped; start again to go on" >&2; return 1; }
+    fi
+    mv "$file.part" "$file"
+  fi
+  [ "$(sha256sum < "$file" | cut -d' ' -f1)" = "$6" ] || { mv "$file" "$file.bad"; echo "$4 is not the published file; it is now $file.bad. Delete it and start again" >&2; return 1; }
+  touch "$file.ok"; echo "checked  $4"
+}
+fetch_list() {  # fetch_list LIST FOLDER WHAT: every file of the list into the folder, four at once; goes on where it was
+  local list left; list=$(grep -v '^#' "$1"); mkdir -p "$2"
+  exec 9> "$2/.lock"; flock -n 9 || die "another download is at work in $2"
+  left=$(while read -r _ _ _ name bytes _; do f=$2/$name; [ -f "$f" ] || echo $((bytes - $(stat -Lc %s "$f.part" 2> /dev/null || echo 0))); done <<< "$list" | awk '{s += $1} END {print int(s / 1e9) + 1}')
+  need_space "$2" "$left" "the rest of $3"
+  export -f fetch; export DIR=$2
+  xargs -P 4 -L 1 bash -c 'fetch "$@" || exit 1' fetch <<< "$list" || die "not every file is there yet, see above"
+}

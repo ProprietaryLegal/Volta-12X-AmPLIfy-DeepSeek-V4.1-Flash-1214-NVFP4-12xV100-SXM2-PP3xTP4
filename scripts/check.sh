@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# check.sh [--quick]: does this machine have what the build needs? Prints one line a point and changes nothing. Without the engine or with
-# --quick the cards are only listed; otherwise they also send each other data (a few seconds, 1 GB on each card).
+# check.sh [--quick] [--convert]: does this machine have what the build needs? Prints one line a point and changes nothing. Without the engine or
+# with --quick the cards are only listed; otherwise they also send each other data (a few seconds, 1 GB on each card). --convert counts the drive
+# space for the original checkpoint too.
 source "$(dirname "$0")/common.sh"
+quick= convert=
+for word in "$@"; do case "$word" in --quick) quick=1 ;; --convert) convert=1 ;; *) die "unknown word $word; there are --quick and --convert" ;; esac; done
 bad=0
 ok() { echo "ok       $*"; }
 no() { echo "MISSING  $*"; bad=1; }
@@ -36,13 +39,13 @@ room() {  # FOLDER GB WHAT: what the folder still needs, added up for each drive
   want[$drive]=$((${want[$drive]:-0} + ($2 > have ? $2 - have : 0))); whose[$drive]+="${whose[$drive]:+, }$3 in $1"
 }
 [ -e "$BUILD_DIR/kernels/source" ] || room "$BUILD_DIR" 30 "the build"
-[ -f "$MODEL_DIR/complete" ] || { room "$CHECKPOINT_DIR" 432 "the checkpoint"; room "$MODEL_DIR" 418 "the converted model"; }
+[ -f "$MODEL_DIR/complete" ] || { [ -z "$convert" ] || room "$CHECKPOINT_DIR" 432 "the checkpoint"; room "$MODEL_DIR" 418 "the model"; }
 for drive in "${!want[@]}"; do
   if [ "${free[$drive]}" -ge "${want[$drive]}" ]; then ok "${free[$drive]} GB free, ${want[$drive]} still needed (${whose[$drive]})"
   else no "${want[$drive]} GB of free space for ${whose[$drive]}; there are ${free[$drive]}. Name folders on other drives in config/settings.env"; fi
 done
 
-if [ -n "$cards" ] && [ -x "$PY" ] && [ -e "$VENV/.packages" ] && [ "${1:-}" != --quick ]; then
+if [ -n "$cards" ] && [ -x "$PY" ] && [ -e "$VENV/.packages" ] && [ -z "$quick" ]; then
   busy=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader -i "$cards" | wc -l)
   if [ "$busy" != 0 ]; then echo "note     the cards are in use by $busy programs; whether they reach each other was not tried"
   else
